@@ -110,8 +110,17 @@ Vierte Instanz **Systemprüfung** (Präfix `MZY_`). Sie prüft alle 5 Minuten (e
 
 Die Liste ist sortierbar und zeigt Seit, Schweregrad, Art, ID, Objekt, Ort und Problem. Repariertes verschwindet bei der nächsten Prüfung von selbst. Mit *Ignorieren* wird ein Objekt nicht mehr gemeldet; in der Konfiguration (oder mit *Ignorierte wieder prüfen*) lässt sich das zurücknehmen. Optional schreibt die Instanz neue Funde zusätzlich ins Meldeprotokoll IP-Symcon (Thema System).
 
+### Updates IP-Symcon
+
+Die Systemprüfung legt zusätzlich die Liste `Updates IP-Symcon` im Ordner Servicemeldungen an (alle 6 Stunden, einstellbar).
+
+- **IP-Symcon:** Installierte Version und das Update im eingestellten Kanal (Symcon-Befehl `IPS_GetAvailableUpdates`). In der Konfiguration wählst du, welcher Kanal gemeldet wird (wie in Symcon eingestellt, Stable, Beta oder Testing). Andere Kanäle zeigt die Liste zur Info, soweit der Updateserver sie herausgibt.
+- **Module:** Alle zusätzlich installierten Module mit Quelle (Git, Store, lokal), Branch und Version. Git-Module auf GitHub werden gegen den Branch geprüft, den du in der Konfiguration je Modul einträgst (leer = installierter Branch). Andere Git-Server nutzen die Prüfung der Modulverwaltung. Store-Module und manuell kopierte Module lassen sich per Skript nicht prüfen.
+- Neue Updates erscheinen einmal als Hinweis im Meldeprotokoll IP-Symcon.
+
 ```php
 MZY_Check($id);                                   // sofort prüfen
+MZY_CheckUpdates($id);                            // Updates sofort prüfen
 $funde = json_decode(MZY_GetFindings($id), true); // aktuelle Funde
 MZY_Ignore($id, 12345);  MZY_Unignore($id, 12345);
 ```

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../libs/Structure.php';
+require_once __DIR__ . '/../libs/SymconUpdates.php';
 
 /**
  * Systempruefung IP-Symcon
@@ -13,6 +14,8 @@ require_once __DIR__ . '/../libs/Structure.php';
  */
 class Systempruefung extends IPSModule
 {
+    use SymconUpdates;
+
     private const WEBHOOK = '{015A6EB8-D6E5-4B93-B496-0D3F77AE9FE1}';
     private const SYMCON_LOG = '{2981929E-BBF8-489C-B1CC-B9063CF10CF4}';
 
@@ -59,6 +62,7 @@ class Systempruefung extends IPSModule
         $this->RegisterAttributeInteger('ListVariableID', 0);
 
         $this->RegisterTimer('Check', 0, 'MZY_Check($_IPS[\'TARGET\']);');
+        $this->RegisterUpdateProperties();
     }
 
     public function ApplyChanges()
@@ -108,6 +112,7 @@ class Systempruefung extends IPSModule
                 ])],
                 ['type' => 'CheckBox', 'name' => 'ShowListSummary', 'caption' => 'Übersicht je Art über der Liste anzeigen'],
                 ['type' => 'CheckBox', 'name' => 'ForwardToLog', 'caption' => 'Neue Funde zusätzlich ins Meldeprotokoll IP-Symcon schreiben (Thema System)'],
+                $this->UpdateFormPanel(),
                 [
                     'type'    => 'ExpansionPanel',
                     'caption' => 'Ignorierte Objekte (' . count($opt) . ')',
@@ -127,7 +132,8 @@ class Systempruefung extends IPSModule
                 ]
             ],
             'actions' => [
-                ['type' => 'Button', 'caption' => 'Jetzt prüfen', 'onClick' => 'MZY_Check($id);']
+                ['type' => 'Button', 'caption' => 'Jetzt prüfen', 'onClick' => 'MZY_Check($id);'],
+                ['type' => 'Button', 'caption' => 'Updates jetzt prüfen', 'onClick' => 'MZY_CheckUpdates($id);']
             ],
             'status' => []
         ]);
@@ -195,6 +201,7 @@ class Systempruefung extends IPSModule
         $this->RegisterWebHook();
         $this->SetTimerInterval('Check', max(1, $this->ReadPropertyInteger('Interval')) * 60 * 1000);
         $this->Check();
+        $this->StartUpdates();
         $this->SetStatus(102);
     }
 
@@ -521,6 +528,9 @@ class Systempruefung extends IPSModule
                     break;
                 case 'ignore':
                     $this->Ignore((int) ($_GET['id'] ?? 0));
+                    break;
+                case 'updcheck':
+                    $this->CheckUpdates();
                     break;
                 case 'unignoreall':
                     $this->UnignoreAll();

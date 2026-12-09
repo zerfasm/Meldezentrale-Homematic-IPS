@@ -271,6 +271,15 @@ class MeldeprotokollCCU extends MeldezentraleBase
                 $this->SetStatus(102);
             }
         }
+        $this->RefreshFirmwareList();
+    }
+
+    /** Firmware-Liste mit dem aktuellen Stand der Meldungen neu zeichnen (ohne neue Abfrage) */
+    private function RefreshFirmwareList(): void
+    {
+        if ($this->ReadPropertyBoolean('FirmwareCheck') && IPS_GetKernelRunlevel() == KR_READY) {
+            $this->RenderFirmware(json_decode($this->ReadAttributeString('Firmware'), true) ?: []);
+        }
     }
 
     /** Syslog-Pakete vom UDP-Socket */
@@ -334,6 +343,9 @@ class MeldeprotokollCCU extends MeldezentraleBase
             $this->RaiseCode($serial, $address, $code, $value, $vid);
         } else {
             $this->ClearActive($key, self::CODES[$code][3] ?? 'Störung behoben');
+        }
+        if ($code == 'UPDATE_PENDING') {
+            $this->RefreshFirmwareList();
         }
     }
 
@@ -470,6 +482,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
         'download' => ['Update verfügbar – auf CCU herunterladen', '#e53935', 0],
         'update'  => ['Update verfügbar – liegt auf der CCU', '#f08c2b', 1],
         'ready'   => ['bereit zur Installation', '#f08c2b', 1],
+        'pending' => ['Update steht an (Meldung vom Gerät)', '#f08c2b', 1],
         'loading' => ['wird übertragen', '#00a896', 2],
         'current' => ['aktuell', '#34a853', 3]
     ];
@@ -500,7 +513,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
                 continue;
             }
             foreach ([2010 => 'HmIP', 2001 => 'BidCos', 2000 => 'Wired'] as $port => $proto) {
-                $list = $this->RpcListDevices($host, $port);
+                $list = $this->RpcListDevices($host, $port, $sid);
                 if ($list === null) {
                     continue;
                 }
@@ -610,12 +623,19 @@ class MeldeprotokollCCU extends MeldezentraleBase
     }
 
     /** listDevices per XML-RPC; null = Schnittstelle nicht erreichbar */
-    private function RpcListDevices(string $host, int $port): ?array
+    private function RpcListDevices(string $host, int $port, int $sid = 0): ?array
     {
         $body = '<?xml version="1.0"?><methodCall><methodName>listDevices</methodName><params></params></methodCall>';
-        $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/xml', 'content' => $body, 'timeout' => 15]]);
+        $header = 'Content-Type: text/xml';
+        // Authentifizierung der CCU-Schnittstellen: Zugangsdaten aus dem Homematic Socket uebernehmen
+        $user = $sid > 0 ? (string) @IPS_GetProperty($sid, 'Username') : '';
+        if ($user != '') {
+            $header .= "\r\nAuthorization: Basic " . base64_encode($user . ':' . (string) @IPS_GetProperty($sid, 'Password'));
+        }
+        $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => $header, 'content' => $body, 'timeout' => 15]]);
         $res = @file_get_contents('http://' . $host . ':' . $port . '/', false, $ctx);
         if ($res === false || strpos($res, 'faultCode') !== false) {
+            $this->SendDebug('Firmware', 'listDevices auf ' . $host . ':' . $port . ' nicht lesbar', 0);
             return null;
         }
         $out = [];
@@ -709,10 +729,28 @@ class MeldeprotokollCCU extends MeldezentraleBase
             $out .= '<div style="opacity:.7;margin-bottom:6px">Hinweis: eQ-3-Updateserver nicht erreichbar. Angezeigt werden nur Updates, die schon auf der CCU liegen.</div>';
         }
 
+        // Geraete, die selbst UPDATE_PENDING melden, gehoeren immer in die Liste (wie in der Meldungsliste)
+        $devs = $data['devices'] ?? [];
+        $store = $this->LoadStore();
+        foreach ($store['active'] as $key => $a) {
+            if (!preg_match('/^HM:(.+):UPDATE_PENDING$/', (string) $key, $m)) {
+                continue;
+            }
+            $addr = $m[1];
+            if (!isset($devs[$addr])) {
+                $devs[$addr] = ['type' => '', 'proto' => '', 'fw' => '', 'avail' => '', 'state' => 'pending', 'since' => (int) $a['ts']];
+            } elseif ($devs[$addr]['state'] == 'current') {
+                $devs[$addr]['state'] = 'pending';
+                if ($devs[$addr]['avail'] == $devs[$addr]['fw']) {
+                    $devs[$addr]['avail'] = '';
+                }
+                $devs[$addr]['since'] = (int) $a['ts'];
+            }
+        }
         $count = ['update' => 0, 'loading' => 0, 'current' => 0];
         $rows = [];
-        foreach ($data['devices'] ?? [] as $addr => $d) {
-            $count[in_array($d['state'], ['ready', 'download']) ? 'update' : $d['state']]++;
+        foreach ($devs as $addr => $d) {
+            $count[in_array($d['state'], ['ready', 'download', 'pending']) ? 'update' : $d['state']]++;
             if ($d['state'] == 'current' && !$this->ReadPropertyBoolean('FirmwareShowCurrent')) {
                 continue;
             }
@@ -735,9 +773,9 @@ class MeldeprotokollCCU extends MeldezentraleBase
                 . $td . htmlspecialchars($this->DeviceLabel($r['addr'])) . '</td>'
                 . $td . ($oid ?: '') . '</td>'
                 . '<td style="' . $css . ';font-family:monospace">' . htmlspecialchars($r['addr']) . '</td>'
-                . $td . htmlspecialchars($r['type']) . '<span style="' . $tag . '">' . $r['proto'] . '</span></td>'
-                . $td . htmlspecialchars($r['fw']) . '</td>'
-                . $td . ($r['state'] == 'current' ? '–' : '<b>' . htmlspecialchars($r['avail'] ?: 'neu') . '</b>') . '</td>'
+                . $td . htmlspecialchars($r['type'] ?: '?') . ($r['proto'] != '' ? '<span style="' . $tag . '">' . $r['proto'] . '</span>' : '') . '</td>'
+                . $td . htmlspecialchars($r['fw'] ?: '?') . '</td>'
+                . $td . ($r['state'] == 'current' ? '–' : '<b>' . htmlspecialchars($r['avail'] ?: ($r['state'] == 'pending' ? '?' : 'neu')) . '</b>') . '</td>'
                 . '<td style="' . $css . '" data-s="' . (int) $r['since'] . '">' . ($r['since'] ? date('d.m.Y', $r['since']) : '') . '</td>'
                 . '</tr>';
         }
