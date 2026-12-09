@@ -86,7 +86,6 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $this->RegisterPropertyBoolean('FirmwareCheck', true);
         $this->RegisterPropertyInteger('FirmwareInterval', 6);
         $this->RegisterPropertyBoolean('FirmwareCCU', true);
-        $this->RegisterPropertyBoolean('FirmwareShowCurrent', true);
         $this->RegisterAttributeString('Firmware', '{"devices":{},"ccu":{}}');
         $this->RegisterAttributeInteger('FirmwareVariableID', 0);
         $this->RegisterTimer('Firmware', 0, 'MZC_CheckFirmware($_IPS[\'TARGET\']);');
@@ -133,8 +132,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
                 'items'   => [
                     ['type' => 'CheckBox', 'name' => 'FirmwareCheck', 'caption' => 'Firmware der Geräte prüfen (Liste "Firmware-Updates" im Ordner Servicemeldungen)'],
                     ['type' => 'NumberSpinner', 'name' => 'FirmwareInterval', 'caption' => 'Prüfen alle', 'suffix' => 'Stunden', 'minimum' => 1],
-                    ['type' => 'CheckBox', 'name' => 'FirmwareCCU', 'caption' => 'Auch OpenCCU / RaspberryMatic auf neue Version prüfen (einmal täglich, braucht Internet)'],
-                    ['type' => 'CheckBox', 'name' => 'FirmwareShowCurrent', 'caption' => 'Aktuelle Geräte in der Liste mit anzeigen']
+                    ['type' => 'CheckBox', 'name' => 'FirmwareCCU', 'caption' => 'Auch OpenCCU / RaspberryMatic auf neue Version prüfen (einmal täglich, braucht Internet)']
                 ]
             ],
             [
@@ -758,7 +756,8 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $rows = [];
         foreach ($devs as $addr => $d) {
             $count[in_array($d['state'], ['ready', 'download', 'pending']) ? 'update' : $d['state']]++;
-            if ($d['state'] == 'current' && !$this->ReadPropertyBoolean('FirmwareShowCurrent')) {
+            // wie in der CCU: nur Geraete mit verfuegbarem oder anstehendem Update
+            if ($d['state'] == 'current') {
                 continue;
             }
             $rows[] = ['addr' => $addr] + $d;
@@ -767,7 +766,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
             return [self::FW_STATES[$a['state']][2], $a['addr']] <=> [self::FW_STATES[$b['state']][2], $b['addr']];
         });
         $out .= '<div style="display:flex;gap:8px;margin-bottom:8px">';
-        foreach ([['update', 'Update verfügbar', '#f08c2b'], ['loading', 'wird übertragen', '#00a896'], ['current', 'aktuell', '#34a853']] as [$k, $l, $c]) {
+        foreach ([['update', 'Update verfügbar', '#f08c2b'], ['loading', 'wird übertragen', '#00a896']] as [$k, $l, $c]) {
             $out .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $c . '22"><b style="display:block;font-size:1.4em;color:' . $c . '">' . $count[$k] . '</b>' . $l . '</div>';
         }
         $out .= '</div>';
@@ -787,7 +786,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
                 . '</tr>';
         }
         if ($html == '') {
-            $html = '<tr><td colspan="8" style="' . $css . ';opacity:.6">' . (count($data['devices'] ?? []) ? 'Alle Geräte sind aktuell ✓' : 'Keine Geräte gelesen (XML-RPC-Ports 2010/2001 der CCU erreichbar?)') . '</td></tr>';
+            $html = '<tr><td colspan="8" style="' . $css . ';opacity:.6">' . (count($data['devices'] ?? []) ? 'Keine Updates verfügbar ✓' : 'Keine Geräte gelesen (XML-RPC-Ports 2010/2001 der CCU erreichbar?)') . '</td></tr>';
         }
         $th = '<tr style="text-align:left;opacity:.7"><th>Status</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Installiert</th><th>Verfügbar</th><th>Seit</th></tr>';
         return $out . '<table class="mzsort" data-key="fw' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>' . Meldezentrale_SortScript();
