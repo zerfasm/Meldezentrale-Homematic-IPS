@@ -36,7 +36,8 @@ abstract class MeldezentraleBase extends IPSModule
     // Modul-GUIDs dieser Bibliothek (Schutz vor Endlosschleifen)
     public const OWN_MODULE_IDS = [
         '{2981929E-BBF8-489C-B1CC-B9063CF10CF4}',
-        '{820A68C6-07FF-4671-9421-2FD3B8B427F0}'
+        '{820A68C6-07FF-4671-9421-2FD3B8B427F0}',
+        '{275B0407-7363-43DE-81D0-46F7DB84F3DC}'
     ];
 
     /** Titel der Kachel */
@@ -826,6 +827,15 @@ abstract class MeldezentraleBase extends IPSModule
         $rows = '';
         $f = $this->ListFilter();
         $source = $f['active'] ? array_values($store['active']) : $store['entries'];
+        if (!$f['active']) {
+            // aktive Stoerungen immer mit anzeigen, auch wenn das Protokoll geleert wurde
+            $ids = array_column($source, 'id');
+            foreach ($store['active'] as $a) {
+                if (!in_array($a['id'], $ids)) {
+                    $source[] = $a;
+                }
+            }
+        }
         usort($source, function ($a, $b) {
             return [$a['ts'], $a['id']] <=> [$b['ts'], $b['id']];
         });
@@ -856,7 +866,7 @@ abstract class MeldezentraleBase extends IPSModule
         // Buttons: erster Tap beim Loeschen fragt nach, Aktion laeuft per WebHook im Hintergrund
         $script = '<script>function mz(a,c){if(c&&!a.dataset.s){a.dataset.s=1;a.textContent="Sicher?";a.style.background="#e53935";a.style.color="#fff";'
             . 'setTimeout(function(){delete a.dataset.s;a.textContent="Löschen";a.style.background="";a.style.color="";},3000);return false;}'
-            . 'var i=new Image();i.src=a.href+"&t="+Date.now();var r=a.closest("tr");if(r){r.style.opacity=.4;}a.textContent="…";return false;}</script>';
+            . 'var i=new Image();i.src=a.href+"&t="+Date.now();var r=a.closest("tr");if(r){r.style.opacity=.4;}var t=a.textContent;a.textContent="✓ erledigt";setTimeout(function(){a.textContent=t;},2500);return false;}</script>';
         $all = '<div style="margin-bottom:6px"><a href="' . $hook . '?a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a></div>';
         return $script . $all . '<table style="width:100%;border-collapse:collapse;font-size:.9em">'
             . '<tr style="text-align:left;opacity:.7"><th>Datum / Uhrzeit</th><th>Schweregrad</th><th>Thema</th><th>ID</th><th>Seriennr.</th><th>Quelle</th><th>Meldung</th><th></th></tr>'

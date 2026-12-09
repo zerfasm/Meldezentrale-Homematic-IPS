@@ -60,6 +60,24 @@ Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen`
 
 `Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und im Ordner Servicemeldungen die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
 
+## Batteriemonitor
+
+Dritte Instanz **Batteriemonitor** (Präfix `MZB_`). Sie legt im Ordner Servicemeldungen zwei Variablen an:
+
+- **Batterieliste:** alle batteriebetriebenen Homematic-Geräte (BidCos und HmIP), die schwächsten oben. Je Gerät stehen dort Zustand, ID, Seriennummer, Typ, Batterie, Spannung, Trend, letzter Wechsel, wie lange die Batterie gehalten hat (zuletzt und im Durchschnitt), geschätzte Restlaufzeit und der Button *Gewechselt*.
+- **Batteriewechsel-Historie:** jeder Wechsel mit Datum, Spannung vorher und nachher, wie lange die alte Batterie gehalten hat (mit Zeitraum) und wodurch der Wechsel erkannt wurde. Mit `Historie: Gerät` und `Historie: Zeitraum` filterst du die Liste.
+
+Spannung: HmIP über `OPERATING_VOLTAGE`, BidCos-Thermostate über `BATTERY_STATE`. Andere BidCos-Geräte liefern nur `LOWBAT`.
+Wechsel werden so erkannt: Spannungssprung (Standard 0,3 V), LOWBAT von schwach auf OK oder Button.
+Prognose: aus dem Spannungstrend seit dem letzten Wechsel (das Archiv wird automatisch eingeschaltet) und der bisherigen Laufzeit des Geräts. Die Prognose ist eine grobe Schätzung.
+Gerätetypen liest das Modul per ReGa-Skript von der CCU (Port 8181). Unbekannte Batterietypen trägst du unter *Batterie je Gerät* ein.
+
+```php
+MZB_BatteryChanged($id, 'MEQ1172093');   // Wechsel von Hand eintragen
+$liste = json_decode(MZB_GetBatteries($id), true);
+$hist  = json_decode(MZB_GetHistory($id, ''), true);  // '' = alle Geräte
+```
+
 ## Befehle für Skripte
 
 Für IP-Symcon gilt das Präfix `MZS_`, für die CCU `MZC_`.

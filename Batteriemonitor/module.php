@@ -1,0 +1,929 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Batteriemonitor fuer Homematic (BidCos und HmIP)
+ *
+ *  - Batterieliste: Zustand, Spannung, Trend, letzter Wechsel, geschaetzte Restlaufzeit
+ *  - Wechsel-Historie pro Geraet (Spannungssprung, LOWBAT behoben oder Button)
+ *  - Ausgabe als HTML-Variablen im Ordner "Servicemeldungen"
+ */
+class Batteriemonitor extends IPSModule
+{
+    private const HM_SOCKET = '{A151ECE9-D733-4FB9-AA15-7F7DD10C58AF}';
+    private const HM_DEVICE = '{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}';
+    private const ARCHIVE = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
+    private const WEBHOOK = '{015A6EB8-D6E5-4B93-B496-0D3F77AE9FE1}';
+
+    // Spannung je Zelle (Alkaline): voll / leer
+    private const CELL_FULL = 1.50;
+    private const CELL_EMPTY = 1.10;
+
+    // Bekannte Geraetetypen -> Batterie. Unbekannte Typen ueber "Batterie je Geraet" in der Konfiguration ergaenzen.
+    private const BATTERY_TABLE = [
+        'HM-CC-RT-DN'       => '2× AA',
+        'HM-TC-IT-WM-W-EU'  => '2× AAA',
+        'HM-Sec-SCo'        => '1× AAA',
+        'HM-PB-2-WM55'      => '2× AAA',
+        'HM-PB-2-WM55-2'    => '2× AAA',
+        'HM-Sec-SD-2'       => 'fest verbaut',
+        'HmIP-eTRV'         => '2× AA',
+        'HmIP-eTRV-2'       => '2× AA',
+        'HmIP-eTRV-B'       => '2× AA',
+        'HmIP-eTRV-C'       => '2× AA',
+        'HmIP-eTRV-E'       => '2× AA',
+        'HmIP-WTH-2'        => '2× AAA',
+        'HmIP-STHD'         => '2× AAA',
+        'HmIP-STH'          => '2× AAA',
+        'HmIP-SWDO-I'       => '2× AAA',
+        'HmIP-SMI'          => '2× AA',
+        'HmIP-SWSD'         => 'fest verbaut'
+    ];
+
+    public function Create()
+    {
+        parent::Create();
+
+        $this->RegisterPropertyFloat('JumpThreshold', 0.3);
+        $this->RegisterPropertyBoolean('EnableArchive', true);
+        $this->RegisterPropertyInteger('TrendDays', 30);
+        $this->RegisterPropertyString('BatteryOverrides', '[]');
+        $this->RegisterPropertyBoolean('UseServiceCategory', true);
+        $this->RegisterPropertyInteger('ServiceCategoryID', 0);
+
+        $this->RegisterAttributeString('Watched', '[]');
+        $this->RegisterAttributeString('DeviceTypes', '{}');
+        $this->RegisterAttributeInteger('ListVariableID', 0);
+        $this->RegisterAttributeInteger('HistoryVariableID', 0);
+
+        $this->RegisterTimer('Refresh', 0, 'MZB_Refresh($_IPS[\'TARGET\']);');
+    }
+
+    public function ApplyChanges()
+    {
+        parent::ApplyChanges();
+
+        $this->RegisterVariableInteger('CountLow', 'Batterie schwach', '', 10);
+        $this->RegisterVariableInteger('CountWatch', 'Batterie beobachten', '', 11);
+        $this->RegisterVariableInteger('CountOK', 'Batterie OK', '', 12);
+        if (!IPS_VariableProfileExists('Meldezentrale.Zeitraum')) {
+            IPS_CreateVariableProfile('Meldezentrale.Zeitraum', 1);
+            IPS_SetVariableProfileAssociation('Meldezentrale.Zeitraum', 0, 'Alle', '', -1);
+            IPS_SetVariableProfileAssociation('Meldezentrale.Zeitraum', 6, '6 Monate', '', -1);
+            IPS_SetVariableProfileAssociation('Meldezentrale.Zeitraum', 12, '12 Monate', '', -1);
+            IPS_SetVariableProfileAssociation('Meldezentrale.Zeitraum', 24, '24 Monate', '', -1);
+        }
+        $this->RegisterVariableInteger('HistoryDevice', 'Historie: Gerät', '', 20);
+        $this->EnableAction('HistoryDevice');
+        $this->RegisterVariableInteger('HistoryMonths', 'Historie: Zeitraum', 'Meldezentrale.Zeitraum', 21);
+        $this->EnableAction('HistoryMonths');
+
+        $this->RegisterMessage(0, IPS_KERNELMESSAGE);
+        if (IPS_GetKernelRunlevel() == KR_READY) {
+            $this->Start();
+        }
+    }
+
+    public function MessageSink($TimeStamp, $SenderID, $Message, $Data)
+    {
+        if ($Message == IPS_KERNELMESSAGE && $Data[0] == KR_READY) {
+            $this->Start();
+            return;
+        }
+        if ($Message == VM_UPDATE && !empty($Data[1])) {
+            $this->OnVariableChanged($SenderID, $Data[0], $Data[2] ?? null);
+        }
+    }
+
+    public function RequestAction($Ident, $Value)
+    {
+        switch ($Ident) {
+            case 'HistoryDevice':
+            case 'HistoryMonths':
+                $this->SetValue($Ident, (int) $Value);
+                $this->Render();
+                break;
+            default:
+                throw new Exception('Unbekannte Aktion: ' . $Ident);
+        }
+    }
+
+    public function GetConfigurationForm()
+    {
+        return json_encode([
+            'elements' => [
+                ['type' => 'Label', 'caption' => 'Überwacht die Batterien aller Homematic-Geräte (BidCos und HmIP).'],
+                ['type' => 'NumberSpinner', 'name' => 'JumpThreshold', 'caption' => 'Wechsel erkennen bei Spannungsanstieg ab', 'suffix' => 'V', 'digits' => 2],
+                ['type' => 'NumberSpinner', 'name' => 'TrendDays', 'caption' => 'Zeitraum für den Spannungstrend', 'suffix' => 'Tage', 'minimum' => 7],
+                ['type' => 'CheckBox', 'name' => 'EnableArchive', 'caption' => 'Archivierung der Spannungs-Variablen automatisch einschalten (nötig für Trend und Prognose)'],
+                [
+                    'type'    => 'ExpansionPanel',
+                    'caption' => 'Batterie je Gerät (ergänzt oder überschreibt die eingebaute Tabelle)',
+                    'items'   => [[
+                        'type'     => 'List',
+                        'name'     => 'BatteryOverrides',
+                        'rowCount' => 8,
+                        'add'      => true,
+                        'delete'   => true,
+                        'columns'  => [
+                            ['caption' => 'Seriennummer oder Gerätetyp', 'name' => 'Key', 'width' => '300px', 'add' => '', 'edit' => ['type' => 'ValidationTextBox']],
+                            ['caption' => 'Batterie (z. B. 2× AA)', 'name' => 'Battery', 'width' => 'auto', 'add' => '', 'edit' => ['type' => 'ValidationTextBox']]
+                        ]
+                    ]]
+                ],
+                [
+                    'type'    => 'ExpansionPanel',
+                    'caption' => 'Ablage im Objektbaum',
+                    'items'   => [
+                        ['type' => 'CheckBox', 'name' => 'UseServiceCategory', 'caption' => 'In den Ordner "Servicemeldungen" legen, Listen als eigene Variablen dort'],
+                        ['type' => 'SelectCategory', 'name' => 'ServiceCategoryID', 'caption' => 'Ordner (leer = "Servicemeldungen")']
+                    ]
+                ]
+            ],
+            'actions' => [
+                ['type' => 'Button', 'caption' => 'Geräte neu einlesen', 'onClick' => 'MZB_Rescan($id);'],
+                ['type' => 'Button', 'caption' => 'Liste aktualisieren', 'onClick' => 'MZB_Refresh($id);']
+            ],
+            'status' => []
+        ]);
+    }
+
+    // ---------------------------------------------------------------------
+    // Oeffentliche Funktionen
+    // ---------------------------------------------------------------------
+
+    /** Geraete und Variablen neu einlesen */
+    public function Rescan()
+    {
+        $old = json_decode($this->ReadAttributeString('Watched'), true) ?: [];
+        foreach ($old as $vid) {
+            $this->UnregisterMessage((int) $vid, VM_UPDATE);
+        }
+        $this->LoadDeviceTypes();
+        $devices = $this->DiscoverDevices();
+        $watched = [];
+        $archive = $this->ArchiveID();
+        $changedArchive = false;
+        foreach ($devices as $serial => $d) {
+            foreach (['voltageVar', 'lowbatVar'] as $k) {
+                if ($d[$k] > 0) {
+                    $this->RegisterMessage($d[$k], VM_UPDATE);
+                    $watched[] = $d[$k];
+                }
+            }
+            if ($archive > 0 && $d['voltageVar'] > 0 && $this->ReadPropertyBoolean('EnableArchive') && !AC_GetLoggingStatus($archive, $d['voltageVar'])) {
+                AC_SetLoggingStatus($archive, $d['voltageVar'], true);
+                $changedArchive = true;
+            }
+        }
+        if ($changedArchive) {
+            IPS_ApplyChanges($archive);
+        }
+        $this->WriteAttributeString('Watched', json_encode($watched));
+        // aktuelle Spannungen merken (fuer "vorher" bei LOWBAT-Wechseln)
+        $this->WithStore(function (array &$store) use ($devices) {
+            foreach ($devices as $serial => $d) {
+                if ($d['voltageVar'] > 0 && !isset($store['voltage'][$serial])) {
+                    $store['voltage'][$serial] = (float) GetValue($d['voltageVar']);
+                }
+            }
+            return true;
+        });
+        $this->SetBuffer('Devices', json_encode($devices));
+        $this->UpdateDeviceProfile($devices);
+        $this->Render();
+    }
+
+    /** Liste neu berechnen (Timer) */
+    public function Refresh()
+    {
+        $this->SetBuffer('Trend', '');
+        $this->Render();
+    }
+
+    /** Batteriewechsel von Hand eintragen (Seriennummer) */
+    public function BatteryChanged(string $Serial)
+    {
+        $devices = $this->Devices();
+        if (!isset($devices[$Serial])) {
+            throw new Exception('Unbekannte Seriennummer: ' . $Serial);
+        }
+        // Spannung "nachher" wird mit dem naechsten Messwert des Geraets nachgetragen
+        $v = $devices[$Serial]['voltageVar'] > 0 ? (float) GetValue($devices[$Serial]['voltageVar']) : null;
+        $this->AddChange($Serial, 'Button', $v, null);
+    }
+
+    /** Historie als JSON */
+    public function GetHistory(string $Serial)
+    {
+        $store = $this->LoadStore();
+        $out = array_values(array_filter($store['history'], function ($h) use ($Serial) {
+            return $Serial == '' || $h['serial'] == $Serial;
+        }));
+        return json_encode($out);
+    }
+
+    /** Batterieliste als JSON */
+    public function GetBatteries()
+    {
+        return json_encode($this->BuildRows());
+    }
+
+    public function DeleteHistoryEntry(int $EntryID)
+    {
+        $this->WithStore(function (array &$store) use ($EntryID) {
+            $store['history'] = array_values(array_filter($store['history'], function ($h) use ($EntryID) {
+                return $h['id'] != $EntryID;
+            }));
+            return true;
+        });
+        $this->Render();
+    }
+
+    // ---------------------------------------------------------------------
+    // Ablauf
+    // ---------------------------------------------------------------------
+
+    private function Start(): void
+    {
+        $this->SetupStructure();
+        $this->RegisterWebHook();
+        $this->Rescan();
+        $this->SetTimerInterval('Refresh', 15 * 60 * 1000);
+        $this->SetStatus(102);
+    }
+
+    private function OnVariableChanged(int $vid, $new, $old): void
+    {
+        $devices = $this->Devices();
+        foreach ($devices as $serial => $d) {
+            if ($vid == $d['voltageVar']) {
+                $new = (float) $new;
+                $this->RememberVoltage($serial, $new);
+                $this->FillAfterVoltage($serial, $new);
+                if ($old !== null && $new - (float) $old >= $this->ReadPropertyFloat('JumpThreshold') && !$this->RecentChange($serial, 3600)) {
+                    $this->AddChange($serial, 'Spannungssprung', (float) $old, $new);
+                    return;
+                }
+                break;
+            }
+            if ($vid == $d['lowbatVar']) {
+                // LOWBAT von "schwach" auf "OK": Wechsel, wenn nicht schon per Spannungssprung erkannt
+                if (!$new && $old && !$this->RecentChange($serial, 6 * 3600)) {
+                    $this->AddChange($serial, 'LOWBAT behoben', $d['voltageVar'] > 0 ? $this->LastVoltage($serial) : null, null);
+                    return;
+                }
+                break;
+            }
+        }
+        $this->Render();
+    }
+
+    private function AddChange(string $serial, string $source, ?float $before, ?float $after): void
+    {
+        $devices = $this->Devices();
+        $d = $devices[$serial];
+        $this->WithStore(function (array &$store) use ($serial, $source, $before, $after, $d) {
+            $prev = null;
+            foreach ($store['history'] as $h) {
+                if ($h['serial'] == $serial && ($prev === null || $h['ts'] > $prev['ts'])) {
+                    $prev = $h;
+                }
+            }
+            $store['seq'] = ($store['seq'] ?? 0) + 1;
+            $store['history'][] = [
+                'id'      => $store['seq'],
+                'ts'      => time(),
+                'serial'  => $serial,
+                'oid'     => $d['instance'],
+                'label'   => $d['label'],
+                'battery' => $this->BatteryFor($serial, $d['type']),
+                'before'  => $before,
+                'after'   => $after,
+                'days'    => $prev ? (int) round((time() - $prev['ts']) / 86400) : null,
+                'source'  => $source
+            ];
+            return true;
+        });
+        $this->SendDebug('Wechsel', $serial . ' (' . $source . ')', 0);
+        $this->Render();
+    }
+
+    private function RecentChange(string $serial, int $seconds): bool
+    {
+        foreach ($this->LoadStore()['history'] as $h) {
+            if ($h['serial'] == $serial && time() - $h['ts'] < $seconds) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function RememberVoltage(string $serial, float $v): void
+    {
+        $this->WithStore(function (array &$store) use ($serial, $v) {
+            $store['voltage'][$serial] = $v;
+            return true;
+        });
+    }
+
+    /** Nach Button/LOWBAT: erste neue Spannung innerhalb von 2 Tagen als "nachher" eintragen */
+    private function FillAfterVoltage(string $serial, float $v): void
+    {
+        $this->WithStore(function (array &$store) use ($serial, $v) {
+            $changed = false;
+            foreach ($store['history'] as &$h) {
+                if ($h['serial'] == $serial && $h['after'] === null && time() - $h['ts'] < 2 * 86400) {
+                    $h['after'] = $v;
+                    $changed = true;
+                }
+            }
+            return $changed;
+        });
+    }
+
+    private function LastVoltage(string $serial): ?float
+    {
+        $store = $this->LoadStore();
+        return isset($store['voltage'][$serial]) ? (float) $store['voltage'][$serial] : null;
+    }
+
+    // ---------------------------------------------------------------------
+    // Geraeteerkennung
+    // ---------------------------------------------------------------------
+
+    private function Devices(): array
+    {
+        $d = json_decode($this->GetBuffer('Devices'), true);
+        if (!is_array($d)) {
+            $d = $this->DiscoverDevices();
+            $this->SetBuffer('Devices', json_encode($d));
+        }
+        return $d;
+    }
+
+    /** Seriennummer -> Instanz, Name, Variablen fuer Spannung und LOWBAT */
+    private function DiscoverDevices(): array
+    {
+        $types = json_decode($this->ReadAttributeString('DeviceTypes'), true) ?: [];
+        $devices = [];
+        foreach (IPS_GetInstanceListByModuleID(self::HM_DEVICE) as $iid) {
+            $address = (string) @IPS_GetProperty($iid, 'Address');
+            if ($address == '') {
+                continue;
+            }
+            $p = strpos($address, ':');
+            $serial = $p === false ? $address : substr($address, 0, $p);
+            $channel = $p === false ? 0 : (int) substr($address, $p + 1);
+            if (!isset($devices[$serial])) {
+                $devices[$serial] = [
+                    'serial' => $serial, 'instance' => $iid, 'ch' => $channel, 'label' => $this->ObjectLabel($iid),
+                    'protocol' => ((int) @IPS_GetProperty($iid, 'Protocol')) == 2 ? 'HmIP' : 'BidCos',
+                    'type' => $types[$serial] ?? '', 'voltageVar' => 0, 'lowbatVar' => 0
+                ];
+            }
+            // Hauptkanal (1) bzw. niedrigster Kanal > 0 als Name
+            if ($devices[$serial]['ch'] == 0 || ($channel != 0 && $channel < $devices[$serial]['ch'])) {
+                $devices[$serial]['instance'] = $iid;
+                $devices[$serial]['ch'] = $channel;
+                $devices[$serial]['label'] = $this->ObjectLabel($iid);
+            }
+            foreach (IPS_GetChildrenIDs($iid) as $vid) {
+                if (!IPS_VariableExists($vid)) {
+                    continue;
+                }
+                $ident = strtoupper(IPS_GetObject($vid)['ObjectIdent']);
+                if ($ident == 'OPERATING_VOLTAGE' || $ident == 'BATTERY_STATE') {
+                    $devices[$serial]['voltageVar'] = $vid;
+                } elseif ($ident == 'LOWBAT' || $ident == 'LOW_BAT') {
+                    $devices[$serial]['lowbatVar'] = $vid;
+                }
+            }
+        }
+        // Nur Geraete mit Batterie (LOWBAT vorhanden); Netzgeraete melden kein LOWBAT
+        $devices = array_filter($devices, function ($d) {
+            return $d['lowbatVar'] > 0;
+        });
+        ksort($devices);
+        return $devices;
+    }
+
+    /** Geraetetypen per ReGa-Skript von der CCU lesen (HssType) */
+    private function LoadDeviceTypes(): void
+    {
+        $types = json_decode($this->ReadAttributeString('DeviceTypes'), true) ?: [];
+        foreach (IPS_GetInstanceListByModuleID(self::HM_SOCKET) as $sid) {
+            $host = (string) @IPS_GetProperty($sid, 'Host');
+            if ($host == '') {
+                continue;
+            }
+            $script = 'string id; foreach(id, dom.GetObject(ID_DEVICES).EnumUsedIDs()) { var d = dom.GetObject(id); WriteLine(d.Address() # "\t" # d.HssType()); }';
+            $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/plain', 'content' => $script, 'timeout' => 10]]);
+            $res = @file_get_contents('http://' . $host . ':8181/tclrega.exe', false, $ctx);
+            if ($res === false) {
+                $this->SendDebug('Gerätetypen', 'CCU ' . $host . ' nicht erreichbar (Port 8181)', 0);
+                continue;
+            }
+            $res = substr($res, 0, (int) strpos($res . '<xml>', '<xml>'));
+            foreach (preg_split('/\r?\n/', $res) as $line) {
+                $parts = explode("\t", trim($line));
+                if (count($parts) == 2 && $parts[0] != '') {
+                    $types[$parts[0]] = $parts[1];
+                }
+            }
+        }
+        $this->WriteAttributeString('DeviceTypes', json_encode($types));
+    }
+
+    private function BatteryFor(string $serial, string $type): string
+    {
+        $over = json_decode($this->ReadPropertyString('BatteryOverrides'), true) ?: [];
+        foreach ($over as $o) {
+            if (strcasecmp(trim((string) $o['Key']), $serial) == 0) {
+                return (string) $o['Battery'];
+            }
+        }
+        foreach ($over as $o) {
+            if ($type != '' && strcasecmp(trim((string) $o['Key']), $type) == 0) {
+                return (string) $o['Battery'];
+            }
+        }
+        return self::BATTERY_TABLE[$type] ?? '';
+    }
+
+    // ---------------------------------------------------------------------
+    // Zustand, Trend, Prognose
+    // ---------------------------------------------------------------------
+
+    private function BuildRows(): array
+    {
+        $store = $this->LoadStore();
+        $rows = [];
+        foreach ($this->Devices() as $serial => $d) {
+            $low = $d['lowbatVar'] > 0 && IPS_VariableExists($d['lowbatVar']) && (bool) GetValue($d['lowbatVar']);
+            $v = ($d['voltageVar'] > 0 && IPS_VariableExists($d['voltageVar'])) ? (float) GetValue($d['voltageVar']) : null;
+            if ($v !== null && $v <= 0) {
+                $v = null;
+            }
+            $battery = $this->BatteryFor($serial, $d['type']);
+            $cells = $this->Cells($battery, $v, $store['voltage'][$serial] ?? null);
+            $pct = $v !== null ? max(0, min(1, ($v / $cells - self::CELL_EMPTY) / (self::CELL_FULL - self::CELL_EMPTY))) : null;
+
+            $state = 'ok';
+            if ($low || ($pct !== null && $pct < 0.15)) {
+                $state = 'low';
+            } elseif ($pct !== null && $pct < 0.4) {
+                $state = 'watch';
+            }
+
+            // Historie dieses Geraets
+            $changes = array_values(array_filter($store['history'], function ($h) use ($serial) {
+                return $h['serial'] == $serial;
+            }));
+            usort($changes, function ($a, $b) {
+                return $a['ts'] <=> $b['ts'];
+            });
+            $last = end($changes) ?: null;
+            $lives = array_values(array_filter(array_map(function ($h) {
+                return $h['days'];
+            }, $changes), function ($x) {
+                return $x !== null && $x > 7;
+            }));
+
+            $trend = $d['voltageVar'] > 0 ? $this->Trend($d['voltageVar'], $last ? (int) $last['ts'] : 0) : null;
+            $rows[] = [
+                'serial'   => $serial,
+                'oid'      => $d['instance'],
+                'label'    => $d['label'],
+                'type'     => $d['type'],
+                'protocol' => $d['protocol'],
+                'battery'  => $battery,
+                'voltage'  => $v,
+                'pct'      => $pct,
+                'state'    => $state,
+                'lowbat'   => $low,
+                'trend'    => $trend['delta'] ?? null,
+                'last'     => $last ? $last['ts'] : null,
+                'lastLife' => $last && $last['days'] !== null ? (int) $last['days'] : null,
+                'avgLife'  => count($lives) > 0 ? (int) round(array_sum($lives) / count($lives)) : null,
+                'nLives'   => count($lives),
+                'forecast' => $this->Forecast($low, $v, $cells, $trend, $last, $lives)
+            ];
+        }
+        $order = ['low' => 0, 'watch' => 1, 'ok' => 2];
+        usort($rows, function ($a, $b) use ($order) {
+            return [$order[$a['state']], $a['pct'] ?? 1] <=> [$order[$b['state']], $b['pct'] ?? 1];
+        });
+        return $rows;
+    }
+
+    /** Anzahl Zellen: aus "2× AA", sonst aus der hoechsten bekannten Spannung geschaetzt */
+    private function Cells(string $battery, ?float $v, $lastV): int
+    {
+        if (preg_match('/(\d+)\s*×/u', $battery, $m)) {
+            return max(1, (int) $m[1]);
+        }
+        $max = max((float) $v, (float) $lastV);
+        return $max > 0 ? max(1, (int) round($max / 1.45)) : 2;
+    }
+
+    /** Spannungstrend aus dem Archiv: Aenderung im Zeitraum und Steigung pro Tag */
+    private function Trend(int $vid, int $since): ?array
+    {
+        $cache = json_decode($this->GetBuffer('Trend'), true) ?: [];
+        $key = $vid . '_' . $since;
+        if (isset($cache[$key])) {
+            return $cache[$key] ?: null;
+        }
+        $result = null;
+        $archive = $this->ArchiveID();
+        if ($archive > 0 && @AC_GetLoggingStatus($archive, $vid)) {
+            $days = max(7, $this->ReadPropertyInteger('TrendDays'));
+            // nur Werte seit dem letzten Wechsel (alte Batterie nicht mitrechnen)
+            $values = @AC_GetLoggedValues($archive, $vid, max(time() - $days * 86400, $since + 3600), time(), 0);
+            if (is_array($values) && count($values) >= 3) {
+                // lineare Regression V(t)
+                $n = count($values);
+                $sx = $sy = $sxx = $sxy = 0.0;
+                foreach ($values as $p) {
+                    $x = ($p['TimeStamp'] - time()) / 86400;
+                    $y = (float) $p['Value'];
+                    $sx += $x;
+                    $sy += $y;
+                    $sxx += $x * $x;
+                    $sxy += $x * $y;
+                }
+                $den = $n * $sxx - $sx * $sx;
+                $slope = $den != 0 ? ($n * $sxy - $sx * $sy) / $den : 0.0;
+                $first = end($values);
+                $lastV = reset($values);
+                $result = ['delta' => round((float) $lastV['Value'] - (float) $first['Value'], 2), 'slope' => $slope];
+            }
+        }
+        $cache[$key] = $result ?: false;
+        $this->SetBuffer('Trend', json_encode($cache));
+        return $result;
+    }
+
+    /** Grobe Restlaufzeit als Text */
+    private function Forecast(bool $low, ?float $v, int $cells, ?array $trend, ?array $last, array $lives): string
+    {
+        if ($low) {
+            return 'jetzt wechseln';
+        }
+        $estimates = [];
+        // a) Spannungstrend
+        if ($v !== null && $trend !== null && $trend['slope'] < -0.0005) {
+            $estimates[] = max(0, ($v - $cells * self::CELL_EMPTY) / -$trend['slope']);
+        }
+        // b) bisherige Laufzeiten dieses Geraets
+        if ($last !== null && count($lives) > 0) {
+            $avg = array_sum($lives) / count($lives);
+            $estimates[] = max(0, $avg - (time() - $last['ts']) / 86400);
+        }
+        if (count($estimates) == 0) {
+            if ($v !== null && $trend !== null) {
+                return 'über 12 Monate';
+            }
+            return 'noch keine Daten';
+        }
+        $lo = min($estimates);
+        $hi = max($estimates);
+        if (count($estimates) == 1) {
+            $lo *= 0.75;
+            $hi *= 1.25;
+        }
+        if ($hi < 14) {
+            return '< 2 Wochen';
+        }
+        if ($hi < 60) {
+            return 'ca. ' . max(1, (int) round($lo / 7)) . '–' . max(2, (int) round($hi / 7)) . ' Wochen';
+        }
+        $a = max(1, (int) round($lo / 30));
+        $b = max($a + 1, (int) round($hi / 30));
+        return 'ca. ' . $a . '–' . $b . ' Monate';
+    }
+
+    // ---------------------------------------------------------------------
+    // Ausgabe
+    // ---------------------------------------------------------------------
+
+    private function Render(): void
+    {
+        $rows = $this->BuildRows();
+        $count = ['low' => 0, 'watch' => 0, 'ok' => 0];
+        foreach ($rows as $r) {
+            $count[$r['state']]++;
+        }
+        $this->SetValue('CountLow', $count['low']);
+        $this->SetValue('CountWatch', $count['watch']);
+        $this->SetValue('CountOK', $count['ok']);
+        $this->WriteList('ListVariableID', 'BatteryList', $this->HtmlBatteryList($rows, $count));
+        $this->WriteList('HistoryVariableID', 'BatteryHistory', $this->HtmlHistory());
+    }
+
+    private function WriteList(string $attr, string $ident, string $html): void
+    {
+        $vid = $this->ReadAttributeInteger($attr);
+        if ($vid > 0 && IPS_VariableExists($vid)) {
+            if (GetValue($vid) !== $html) {
+                SetValueString($vid, $html);
+            }
+        } else {
+            $this->SetValue($ident, $html);
+        }
+    }
+
+    private const CSS_TD = 'padding:4px 6px;border-bottom:1px solid rgba(128,128,128,.25);vertical-align:middle';
+    private const CSS_BTN = 'display:inline-block;padding:2px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.5);color:inherit;text-decoration:none;font-size:.9em;white-space:nowrap';
+    private const CSS_TAG = 'font-size:.8em;padding:0 6px;border-radius:8px;border:1px solid rgba(128,128,128,.6);opacity:.85';
+
+    private function HtmlBatteryList(array $rows, array $count): string
+    {
+        $colors = ['low' => '#e53935', 'watch' => '#f2b705', 'ok' => '#34a853'];
+        $labels = ['low' => 'schwach', 'watch' => 'beobachten', 'ok' => 'OK'];
+        $hook = $this->HookPath();
+        $td = '<td style="' . self::CSS_TD . '">';
+        $muted = '<span style="opacity:.55">';
+
+        $sum = '<div style="display:flex;gap:8px;margin-bottom:8px">';
+        foreach ([['low', 'schwach'], ['watch', 'beobachten'], ['ok', 'OK']] as [$k, $l]) {
+            $sum .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $colors[$k] . '22"><b style="display:block;font-size:1.4em;color:' . $colors[$k] . '">' . $count[$k] . '</b>' . $l . '</div>';
+        }
+        $sum .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:#00a89622"><b style="display:block;font-size:1.4em;color:#00a896">' . count($rows) . '</b>Geräte gesamt</div></div>';
+
+        $html = '';
+        foreach ($rows as $r) {
+            $c = $colors[$r['state']];
+            if ($r['voltage'] !== null) {
+                $volt = number_format($r['voltage'], 2, ',', '') . ' V'
+                    . '<span style="display:inline-block;width:56px;height:7px;border-radius:4px;background:rgba(128,128,128,.25);margin-left:6px;vertical-align:middle;overflow:hidden">'
+                    . '<i style="display:block;height:100%;width:' . (int) round(($r['pct'] ?? 0) * 100) . '%;background:' . $c . '"></i></span>';
+            } else {
+                $volt = $muted . '– (nur LOWBAT)</span>';
+            }
+            $trend = $r['trend'] !== null ? ($r['trend'] > 0 ? '+' : '') . number_format($r['trend'], 2, ',', '') . ' V' : $muted . '–</span>';
+            $last = $r['last'] ? date('d.m.Y', $r['last']) : $muted . 'unbekannt</span>';
+            if ($r['lastLife'] !== null) {
+                $life = 'zuletzt ' . $this->Duration($r['lastLife']);
+                if ($r['nLives'] > 1) {
+                    $life .= '<br>' . $muted . 'Ø ' . $this->Duration($r['avgLife']) . ' (' . $r['nLives'] . ' Wechsel)</span>';
+                }
+            } else {
+                $life = $muted . 'noch kein Wert</span>';
+            }
+            $fc = $r['forecast'];
+            if ($r['state'] == 'low' || $fc == '< 2 Wochen') {
+                $fc = '<b style="color:#e53935">' . $fc . '</b>';
+            } elseif ($fc == 'noch keine Daten') {
+                $fc = $muted . $fc . '</span>';
+            }
+            $type = htmlspecialchars($r['type'] ?: '?') . ' <span style="' . self::CSS_TAG . '">' . $r['protocol'] . '</span>';
+            $html .= '<tr>'
+                . $td . '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:' . $c . '"></span>' . $labels[$r['state']] . '</td>'
+                . $td . htmlspecialchars($r['label']) . '</td>'
+                . $td . $r['oid'] . '</td>'
+                . '<td style="' . self::CSS_TD . ';font-family:monospace">' . htmlspecialchars($r['serial']) . '</td>'
+                . $td . $type . '</td>'
+                . $td . ($r['battery'] != '' ? htmlspecialchars($r['battery']) : $muted . '?</span>') . '</td>'
+                . '<td style="' . self::CSS_TD . ';white-space:nowrap">' . $volt . '</td>'
+                . $td . $trend . '</td>'
+                . $td . $last . '</td>'
+                . $td . $life . '</td>'
+                . $td . $fc . '</td>'
+                . $td . '<a href="' . $hook . '?a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a></td>'
+                . '</tr>';
+        }
+        if ($html == '') {
+            $html = '<tr><td colspan="12" style="' . self::CSS_TD . ';opacity:.6">Keine batteriebetriebenen Homematic-Geräte gefunden</td></tr>';
+        }
+        $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th></th></tr>';
+        return $this->Script() . $sum . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>';
+    }
+
+    private function HtmlHistory(): string
+    {
+        $store = $this->LoadStore();
+        $hist = $store['history'];
+        $serialFilter = '';
+        $devIdx = (int) @$this->GetValue('HistoryDevice');
+        if ($devIdx > 0) {
+            $keys = array_keys($this->Devices());
+            $serialFilter = $keys[$devIdx - 1] ?? '';
+        }
+        $months = (int) @$this->GetValue('HistoryMonths');
+        $hist = array_filter($hist, function ($h) use ($serialFilter, $months) {
+            return ($serialFilter == '' || $h['serial'] == $serialFilter) && ($months == 0 || $h['ts'] >= strtotime('-' . $months . ' months'));
+        });
+        usort($hist, function ($a, $b) {
+            return $b['ts'] <=> $a['ts'];
+        });
+        $td = '<td style="' . self::CSS_TD . '">';
+        $muted = '<span style="opacity:.55">';
+        $hook = $this->HookPath();
+        $fmt = function ($v) {
+            return $v === null ? '?' : number_format((float) $v, 2, ',', '') . ' V';
+        };
+        $html = '';
+        foreach ($hist as $h) {
+            $volt = ($h['before'] === null && $h['after'] === null) ? $muted . '– (nur LOWBAT)</span>' : $fmt($h['before']) . ' → ' . $fmt($h['after']);
+            $days = $h['days'] === null
+                ? $muted . 'erster erfasster Wechsel</span>'
+                : '<b>' . $this->Duration((int) $h['days']) . '</b><br>' . $muted . date('d.m.Y', $h['ts'] - $h['days'] * 86400) . ' – ' . date('d.m.Y', $h['ts']) . '</span>';
+            $html .= '<tr>'
+                . '<td style="' . self::CSS_TD . ';white-space:nowrap">' . date('d.m.Y H:i', $h['ts']) . '</td>'
+                . $td . htmlspecialchars($h['label']) . '</td>'
+                . $td . $h['oid'] . '</td>'
+                . '<td style="' . self::CSS_TD . ';font-family:monospace">' . htmlspecialchars($h['serial']) . '</td>'
+                . $td . htmlspecialchars($h['battery'] ?: '?') . '</td>'
+                . $td . $volt . '</td>'
+                . $td . $days . '</td>'
+                . $td . '<span style="' . self::CSS_TAG . '">' . htmlspecialchars($h['source']) . '</span></td>'
+                . $td . '<a href="' . $hook . '?a=del&id=' . $h['id'] . '" onclick="return mzb(this,\'Löschen\')" style="' . self::CSS_BTN . '">Löschen</a></td>'
+                . '</tr>';
+        }
+        if ($html == '') {
+            $html = '<tr><td colspan="9" style="' . self::CSS_TD . ';opacity:.6">Noch keine Batteriewechsel erfasst</td></tr>';
+        }
+        $th = '<tr style="text-align:left;opacity:.7"><th>Datum</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Batterie</th><th>Spannung vorher → nachher</th><th>Gehalten</th><th>Erkannt durch</th><th></th></tr>';
+        return $this->Script() . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>';
+    }
+
+    /** Tage als lesbare Dauer */
+    private function Duration(int $days): string
+    {
+        if ($days < 60) {
+            return $days . ' Tage';
+        }
+        $m = (int) round($days / 30.4);
+        return $m >= 24 && $m % 12 == 0 ? ($m / 12) . ' Jahre' : $m . ' Monate';
+    }
+
+    /** Buttons: erster Tap fragt nach, zweiter fuehrt per WebHook aus */
+    private function Script(): string
+    {
+        return '<script>function mzb(a,l){if(!a.dataset.s){a.dataset.s=1;a.textContent="Sicher?";a.style.background="#e53935";a.style.color="#fff";'
+            . 'setTimeout(function(){delete a.dataset.s;a.textContent=l;a.style.background="";a.style.color="";},3000);return false;}'
+            . 'var i=new Image();i.src=a.href+"&t="+Date.now();a.textContent="✓ erledigt";a.style.background="";a.style.color="";var r=a.closest("tr");if(r){r.style.opacity=.4;}setTimeout(function(){delete a.dataset.s;a.textContent=l;},2500);return false;}</script>';
+    }
+
+    private function UpdateDeviceProfile(array $devices): void
+    {
+        $profile = 'Meldezentrale.BatGeraet' . $this->InstanceID;
+        if (IPS_VariableProfileExists($profile)) {
+            IPS_DeleteVariableProfile($profile);
+        }
+        IPS_CreateVariableProfile($profile, 1);
+        IPS_SetVariableProfileAssociation($profile, 0, 'Alle Geräte', '', -1);
+        $i = 1;
+        foreach ($devices as $d) {
+            IPS_SetVariableProfileAssociation($profile, $i++, $d['label'], '', -1);
+        }
+        IPS_SetVariableCustomProfile($this->GetIDForIdent('HistoryDevice'), $profile);
+    }
+
+    // ---------------------------------------------------------------------
+    // Objektbaum, WebHook, Speicher
+    // ---------------------------------------------------------------------
+
+    private function SetupStructure(): void
+    {
+        if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
+            $this->RegisterVariableString('BatteryList', 'Batterieliste', '~HTMLBox', 30);
+            $this->RegisterVariableString('BatteryHistory', 'Batteriewechsel-Historie', '~HTMLBox', 31);
+            $this->WriteAttributeInteger('ListVariableID', 0);
+            $this->WriteAttributeInteger('HistoryVariableID', 0);
+            return;
+        }
+        $cat = $this->ReadPropertyInteger('ServiceCategoryID');
+        if ($cat <= 0 || !IPS_CategoryExists($cat)) {
+            $cat = @IPS_GetObjectIDByName('Servicemeldungen', 0);
+            if (!$cat || !IPS_CategoryExists($cat)) {
+                $cat = IPS_CreateCategory();
+                IPS_SetName($cat, 'Servicemeldungen');
+                IPS_SetParent($cat, 0);
+            }
+        }
+        if (IPS_GetParent($this->InstanceID) != $cat) {
+            IPS_SetParent($this->InstanceID, $cat);
+        }
+        foreach ([['ListVariableID', 'Batterieliste', 110], ['HistoryVariableID', 'Batteriewechsel-Historie', 111]] as [$attr, $name, $pos]) {
+            $ident = $attr . $this->InstanceID;
+            $vid = @IPS_GetObjectIDByIdent($ident, $cat);
+            if (!$vid) {
+                $vid = IPS_CreateVariable(3);
+                IPS_SetParent($vid, $cat);
+                IPS_SetIdent($vid, $ident);
+                IPS_SetName($vid, $name);
+                IPS_SetVariableCustomProfile($vid, '~HTMLBox');
+                IPS_SetPosition($vid, $pos);
+            }
+            $this->WriteAttributeInteger($attr, $vid);
+            $this->RegisterReference($vid);
+        }
+        $this->UnregisterVariable('BatteryList');
+        $this->UnregisterVariable('BatteryHistory');
+    }
+
+    private function HookPath(): string
+    {
+        return '/hook/batteriemonitor' . $this->InstanceID;
+    }
+
+    private function RegisterWebHook(): void
+    {
+        $ids = IPS_GetInstanceListByModuleID(self::WEBHOOK);
+        if (count($ids) == 0) {
+            return;
+        }
+        $hooks = json_decode(IPS_GetProperty($ids[0], 'Hooks'), true) ?: [];
+        foreach ($hooks as $h) {
+            if ($h['Hook'] == $this->HookPath() && $h['TargetID'] == $this->InstanceID) {
+                return;
+            }
+        }
+        $hooks = array_values(array_filter($hooks, function ($h) {
+            return $h['Hook'] != $this->HookPath();
+        }));
+        $hooks[] = ['Hook' => $this->HookPath(), 'TargetID' => $this->InstanceID];
+        IPS_SetProperty($ids[0], 'Hooks', json_encode($hooks));
+        IPS_ApplyChanges($ids[0]);
+    }
+
+    protected function ProcessHookData()
+    {
+        $this->SendDebug('WebHook', json_encode($_GET), 0);
+        try {
+            switch ($_GET['a'] ?? '') {
+                case 'changed':
+                    $this->BatteryChanged((string) ($_GET['serial'] ?? ''));
+                    break;
+                case 'del':
+                    $this->DeleteHistoryEntry((int) ($_GET['id'] ?? 0));
+                    break;
+                default:
+                    http_response_code(400);
+                    echo 'unbekannte Aktion';
+                    return;
+            }
+            echo 'OK';
+        } catch (Throwable $e) {
+            $this->LogMessage('Batteriemonitor: ' . $e->getMessage(), KL_ERROR);
+            http_response_code(500);
+            echo $e->getMessage();
+        }
+    }
+
+    private function ArchiveID(): int
+    {
+        $ids = IPS_GetInstanceListByModuleID(self::ARCHIVE);
+        return count($ids) > 0 ? $ids[0] : 0;
+    }
+
+    private function ObjectLabel(int $id): string
+    {
+        $name = IPS_GetName($id);
+        $parent = IPS_GetParent($id);
+        return $parent > 0 ? $name . ' (' . IPS_GetName($parent) . ')' : $name;
+    }
+
+    private function StorePath(): string
+    {
+        $dir = IPS_GetKernelDir() . 'Meldezentrale';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+        return $dir . DIRECTORY_SEPARATOR . $this->InstanceID . '.json';
+    }
+
+    private function LoadStore(): array
+    {
+        $store = null;
+        if (file_exists($this->StorePath())) {
+            $store = json_decode((string) file_get_contents($this->StorePath()), true);
+        }
+        if (!is_array($store)) {
+            $store = [];
+        }
+        return $store + ['seq' => 0, 'history' => [], 'voltage' => []];
+    }
+
+    private function WithStore(callable $fn): void
+    {
+        $sem = 'Batteriemonitor_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($sem, 5000)) {
+            return;
+        }
+        try {
+            $store = $this->LoadStore();
+            if ($fn($store)) {
+                $path = $this->StorePath();
+                file_put_contents($path . '.tmp', json_encode($store, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+                rename($path . '.tmp', $path);
+            }
+        } finally {
+            IPS_SemaphoreLeave($sem);
+        }
+    }
+}

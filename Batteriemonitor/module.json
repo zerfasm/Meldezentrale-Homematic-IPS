@@ -1,0 +1,11 @@
+{
+    "id": "{275B0407-7363-43DE-81D0-46F7DB84F3DC}",
+    "name": "Batteriemonitor",
+    "type": 3,
+    "vendor": "Meldezentrale",
+    "aliases": ["Batteriemonitor Homematic"],
+    "parentRequirements": [],
+    "childRequirements": [],
+    "implemented": [],
+    "prefix": "MZB"
+}
