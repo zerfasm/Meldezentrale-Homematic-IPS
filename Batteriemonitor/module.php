@@ -880,6 +880,7 @@ class Batteriemonitor extends IPSModule
         $this->SetValue('CountLow', $count['low']);
         $this->SetValue('CountWatch', $count['watch']);
         $this->SetValue('CountOK', $count['ok']);
+        Meldezentrale_WriteSummary($this->InstanceID, 'batteries', ['rows' => $rows, 'counts' => $count]);
         $this->WriteList('ListVariableID', 'BatteryList', $this->HtmlBatteryList($rows, $count));
         $this->WriteList('HistoryVariableID', 'BatteryHistory', $this->HtmlHistory());
         $this->WriteList('StatsVariableID', 'BatteryStats', $this->HtmlStatistics($rows, $count));

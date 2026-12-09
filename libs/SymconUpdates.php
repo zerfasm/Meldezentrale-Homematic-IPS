@@ -54,6 +54,8 @@ trait SymconUpdates
             } catch (Throwable $e) {
                 $this->LogMessage('Updates prüfen: ' . $e->getMessage(), KL_WARNING);
             }
+        } else {
+            Meldezentrale_WriteSummary($this->InstanceID, 'symcon', ['update' => null, 'channel' => '', 'version' => '', 'installed' => '', 'disabled' => true]);
         }
     }
 
@@ -183,6 +185,8 @@ trait SymconUpdates
 
     private function RenderUpdates(array $data): void
     {
+        $k = $data['kernel'] ?? [];
+        Meldezentrale_WriteSummary($this->InstanceID, 'symcon', ['update' => $k['update'] ?? null, 'channel' => $k['channel'] ?? '', 'version' => $k['version'] ?? '', 'installed' => $k['installed'] ?? '']);
         $vid = $this->UpdatesVariable();
         $html = $this->UpdatesHtml($data);
         if ($vid > 0 && GetValue($vid) !== $html) {

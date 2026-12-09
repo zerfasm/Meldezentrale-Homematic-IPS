@@ -121,6 +121,20 @@ class Funkqualitaet extends IPSModule
             $max = max($max, (int) $x['value']);
         }
         $this->SetValue('DutyCycleMax', $max);
+        $bad = [];
+        foreach ($devices as $sn => $d) {
+            if ($d['quality'] == 'bad') {
+                $bad[] = $d + ['sn' => $sn, 'label' => $this->Label($sn)];
+            }
+        }
+        $dutyHigh = array_values(array_filter($duty, function ($x) {
+            return $x['value'] >= 80;
+        }));
+        $cnt = array_fill_keys(array_keys(self::QUALITY), 0);
+        foreach ($devices as $d) {
+            $cnt[$d['quality']]++;
+        }
+        Meldezentrale_WriteSummary($this->InstanceID, 'radio', ['bad' => $bad, 'duty' => $duty, 'dutyHigh' => $dutyHigh, 'counts' => $cnt]);
         $this->Render($data);
     }
 

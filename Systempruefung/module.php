@@ -399,8 +399,18 @@ class Systempruefung extends IPSModule
                 $err++;
             }
         }
-        $this->SetValue('CountTotal', count($list));
-        $this->SetValue('CountError', $err);
+        // gezaehlt werden Objekte (ein Objekt kann mehrere Probleme haben), wie in der Uebersicht der Liste
+        $errObj = [];
+        foreach ($list as $f) {
+            if ($f['sev'] == 'ERROR') {
+                $errObj[$f['id']] = true;
+            }
+        }
+        $this->SetValue('CountTotal', count($seen));
+        $this->SetValue('CountError', count($errObj));
+        Meldezentrale_WriteSummary($this->InstanceID, 'system', ['rows' => array_values(array_map(function ($f) {
+            return $f + ['name' => $this->Name($f['id']), 'kindText' => self::KINDS[$f['kind']][1]];
+        }, $list)), 'counts' => ['objects' => count($seen), 'errors' => count($errObj), 'problems' => count($list)]]);
         $this->WriteList($this->HtmlList($list, $count));
     }
 

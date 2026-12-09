@@ -60,13 +60,13 @@ Die Log-Level der CCU werden so übernommen: Fatal und Error als *Fehler*, Warni
 
 Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen` an (falls noch nicht vorhanden), verschiebt sich selbst dorthin und legt dort die Variable `Meldungsliste CCU / RaspberryMatic` bzw. `Meldungsliste IP-Symcon` an. Abschaltbar oder anderer Ordner unter *Ablage im Objektbaum*.
 
-**Gelöschte Störungen:** Löschst du eine Störung, die noch besteht (oder leerst das Protokoll), bleibt sie ausgeblendet, bis sie behoben ist. Danach wird sie beim nächsten Auftreten wieder gemeldet. Über der Liste steht dann, wie viele Störungen ausgeblendet sind, mit dem Button *Wieder anzeigen* (Skript: `MZC_RestoreDismissed($id)`). Wird eine Liste oder der Ordner im Objektbaum gelöscht, legt das Modul sie automatisch neu an.
+**Gelöschte Störungen:** Löschst du eine Störung, die noch besteht (oder leerst das Protokoll), bleibt sie ausgeblendet, bis sie behoben ist. Danach wird sie beim nächsten Auftreten wieder gemeldet. Über der Liste steht dann, wie viele Störungen ausgeblendet sind, mit dem Button *Wieder anzeigen* (Skript: `MZC_RestoreDismissed($id)`). Ausgeblendete Störungen bestehen weiter und zählen deshalb bei *Aktive Störungen* mit, genau wie die Servicemeldungen in der CCU. Wird eine Liste oder der Ordner im Objektbaum gelöscht, legt das Modul sie automatisch neu an.
 
 **Sortieren:** Ein Klick auf einen Spaltenkopf sortiert jede Liste (Meldungen, Batterieliste, Wechsel-Historie) aufsteigend, ein zweiter Klick absteigend. Die gewählte Sortierung merkt sich der Browser.
 
 ## Variablen der Instanz
 
-`Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und im Ordner Servicemeldungen die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
+`Aktive Störungen`, `Aktive Fehler`, `Batterie-Servicemeldungen (LOWBAT)`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und im Ordner Servicemeldungen die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
 
 ## Batteriemonitor
 
@@ -144,6 +144,7 @@ Eigene Instanz **Tagesbericht** (Präfix `MZT_`). Einmal täglich zur eingestell
 - Optional E-Mail mit allen Details über eine SMTP-Instanz (Empfänger wie in der SMTP-Instanz oder eigener).
 - Inhalt je Abschnitt schaltbar: aktive Störungen, Batterien, Firmware- und Symcon-Updates, Systemprüfung, Funk. Optional nur senden, wenn es etwas gibt.
 - Der letzte Bericht steht als Variable `Tagesbericht` im Ordner Servicemeldungen.
+- **Eine Quelle pro Zahl:** Jede Instanz legt beim Aktualisieren ihrer Liste genau den angezeigten Stand ab (`Meldezentrale/summary_<ID>_<Teil>.json` im Symcon-Verzeichnis). Der Tagesbericht liest nur diese Stände. Batterie schwach/beobachten kommen also immer aus dem Batteriemonitor, Störungen aus den Meldeprotokollen, Updates aus der Firmware-Liste und „Updates IP-Symcon“, defekte Objekte aus der Systemprüfung, Funk aus der Funkqualität. Hat eine Instanz noch keinen Stand, steht das als Hinweis im Bericht.
 - `MZT_Send($id)` sendet sofort, `MZT_Preview($id)` aktualisiert nur die Variable, `MZT_GetReport($id)` liefert den Text.
 
 ## Befehle für Skripte

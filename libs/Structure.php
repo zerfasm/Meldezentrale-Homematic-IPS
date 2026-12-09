@@ -65,3 +65,35 @@ if (!function_exists('Meldezentrale_ListVariable')) {
         return $vid;
     }
 }
+
+/**
+ * Stand einer Liste, genau so wie er angezeigt wird. Der Tagesbericht liest nur diese Staende,
+ * damit Listen, Zaehler und Bericht immer dieselben Zahlen haben.
+ */
+if (!function_exists('Meldezentrale_WriteSummary')) {
+    function Meldezentrale_WriteSummary(int $instanceID, string $part, array $data): void
+    {
+        $dir = IPS_GetKernelDir() . 'Meldezentrale';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+        $path = $dir . DIRECTORY_SEPARATOR . 'summary_' . $instanceID . '_' . $part . '.json';
+        $data['written'] = time();
+        @file_put_contents($path . '.tmp', json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+        @rename($path . '.tmp', $path);
+    }
+
+    /** Staende aller Instanzen eines Moduls: [InstanzID => Daten] */
+    function Meldezentrale_ReadSummaries(string $moduleID, string $part): array
+    {
+        $out = [];
+        foreach (IPS_GetInstanceListByModuleID($moduleID) as $id) {
+            $path = IPS_GetKernelDir() . 'Meldezentrale' . DIRECTORY_SEPARATOR . 'summary_' . $id . '_' . $part . '.json';
+            $d = is_file($path) ? json_decode((string) @file_get_contents($path), true) : null;
+            if (is_array($d)) {
+                $out[$id] = $d;
+            }
+        }
+        return $out;
+    }
+}

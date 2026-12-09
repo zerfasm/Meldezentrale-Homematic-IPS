@@ -186,6 +186,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
             $this->CheckFirmware();
         } else {
             $this->RemoveFirmwareVariable();
+            Meldezentrale_WriteSummary($this->InstanceID, 'firmware', ['rows' => [], 'counts' => ['update' => 0, 'loading' => 0, 'current' => 0], 'ccu' => null, 'disabled' => true]);
         }
         $this->SetStatus(102);
     }
@@ -765,6 +766,12 @@ class MeldeprotokollCCU extends MeldezentraleBase
         usort($rows, function ($a, $b) {
             return [self::FW_STATES[$a['state']][2], $a['addr']] <=> [self::FW_STATES[$b['state']][2], $b['addr']];
         });
+        $sumRows = [];
+        foreach ($rows as $r) {
+            $sumRows[] = $r + ['label' => $this->DeviceLabel($r['addr']), 'statusText' => self::FW_STATES[$r['state']][0]];
+        }
+        $ccuNew = !empty($ccu['installed']) && !empty($ccu['latest']) && version_compare($ccu['latest'], $ccu['installed'], '>');
+        Meldezentrale_WriteSummary($this->InstanceID, 'firmware', ['rows' => $sumRows, 'counts' => $count, 'ccu' => $ccuNew ? $ccu : null]);
         $out .= '<div style="display:flex;gap:8px;margin-bottom:8px">';
         foreach ([['update', 'Update verfügbar', '#f08c2b'], ['loading', 'wird übertragen', '#00a896']] as [$k, $l, $c]) {
             $out .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $c . '22"><b style="display:block;font-size:1.4em;color:' . $c . '">' . $count[$k] . '</b>' . $l . '</div>';

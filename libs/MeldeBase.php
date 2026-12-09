@@ -110,7 +110,12 @@ abstract class MeldezentraleBase extends IPSModule
         }
         $this->RegisterVariableInteger('ActiveTotal', 'Aktive Störungen', 'Meldezentrale.Anzahl', 10);
         $this->RegisterVariableInteger('ActiveError', 'Aktive Fehler', 'Meldezentrale.Anzahl', 11);
-        $this->RegisterVariableInteger('ActiveBattery', 'Batterie schwach', 'Meldezentrale.Anzahl', 12);
+        $this->RegisterVariableInteger('ActiveBattery', 'Batterie-Servicemeldungen (LOWBAT)', 'Meldezentrale.Anzahl', 12);
+        // alter Name war missverstaendlich (der Batteriemonitor bewertet auch die Spannung)
+        $bid = @$this->GetIDForIdent('ActiveBattery');
+        if ($bid && IPS_GetName($bid) == 'Batterie schwach') {
+            IPS_SetName($bid, 'Batterie-Servicemeldungen (LOWBAT)');
+        }
         $this->RegisterVariableInteger('ActiveReach', 'Nicht erreichbar', 'Meldezentrale.Anzahl', 13);
         $this->RegisterVariableInteger('Unacked', 'Unquittierte Meldungen', 'Meldezentrale.Anzahl', 14);
         // "Letzte Meldung" gibt es nicht mehr, stattdessen die Meldungsliste ganz unten
@@ -717,11 +722,13 @@ abstract class MeldezentraleBase extends IPSModule
     protected function RefreshOutputs(): void
     {
         $store = $this->LoadStore();
-        $total = count($store['active']);
+        // Aktiv = alles, was gerade besteht, auch wenn die Zeile in der Liste geloescht wurde
+        // (so zaehlt die CCU ihre Servicemeldungen, und so zaehlt auch der Tagesbericht)
+        $total = count($store['active']) + count($store['dismissed']);
         $err = 0;
         $bat = 0;
         $reach = 0;
-        foreach ($store['active'] as $a) {
+        foreach (array_merge(array_values($store['active']), array_values(array_filter($store['dismissed'], 'is_array'))) as $a) {
             if ($a['sev'] == 'ERROR') {
                 $err++;
             }
@@ -743,6 +750,12 @@ abstract class MeldezentraleBase extends IPSModule
         $this->SetIfChanged('ActiveBattery', $bat);
         $this->SetIfChanged('ActiveReach', $reach);
         $this->SetIfChanged('Unacked', $unacked);
+        Meldezentrale_WriteSummary($this->InstanceID, 'faults', [
+            'title'     => $this->ListTitle(),
+            'active'    => array_values($store['active']),
+            'dismissed' => array_values(array_filter($store['dismissed'], 'is_array')),
+            'counts'    => ['total' => $total, 'error' => $err, 'battery' => $bat, 'reach' => $reach, 'unacked' => $unacked, 'dismissed' => count($store['dismissed'])]
+        ]);
         $html = $this->BuildHtmlList($store);
         $listID = $this->ReadAttributeInteger('ListVariableID');
         if ($this->ReadPropertyBoolean('UseServiceCategory') && !($listID > 0 && IPS_VariableExists($listID))) {
@@ -982,7 +995,7 @@ abstract class MeldezentraleBase extends IPSModule
         $all = '<div style="margin-bottom:6px"><a href="' . $hook . '?a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a>';
         $nd = count($store['dismissed'] ?? []);
         if ($nd > 0) {
-            $all .= ' <span style="opacity:.7;margin-left:8px">' . $nd . ' gelöschte Störung' . ($nd > 1 ? 'en' : '') . ' ausgeblendet, bis sie behoben ' . ($nd > 1 ? 'sind' : 'ist') . '</span> '
+            $all .= ' <span style="opacity:.7;margin-left:8px">' . $nd . ' gelöschte Störung' . ($nd > 1 ? 'en' : '') . ' ausgeblendet (besteh' . ($nd > 1 ? 'en' : 't') . ' noch und zähl' . ($nd > 1 ? 'en' : 't') . ' bei „Aktive Störungen“ mit, bis behoben)</span> '
                 . '<a href="' . $hook . '?a=restore" onclick="return mz(this)" style="' . $btn . '">Wieder anzeigen</a>';
         }
         $all .= '</div>';

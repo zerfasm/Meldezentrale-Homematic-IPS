@@ -149,18 +149,17 @@ class Tagesbericht extends IPSModule
     // Daten sammeln
     // ---------------------------------------------------------------------
 
-    private function Call(string $prefix, string $fn, ...$args)
+    /**
+     * Daten sammeln. Quelle ist immer der Stand, den die jeweilige Liste gerade anzeigt
+     * (von den Instanzen beim Zeichnen gespeichert). So stimmen Bericht, Zaehler und Listen ueberein.
+     */
+    /** Stand einer Kennzahl aus allen Instanzen lesen; Instanzen ohne Stand werden vermerkt */
+    private function Read(string $key, string $part, array &$r): array
     {
-        $out = [];
-        $f = $prefix . '_' . $fn;
-        if (!function_exists($f)) {
-            return $out;
-        }
-        foreach (IPS_GetInstanceListByModuleID(self::MOD[$prefix]) as $id) {
-            try {
-                $out[$id] = json_decode((string) $f($id, ...$args), true);
-            } catch (Throwable $e) {
-                $this->SendDebug($f, $e->getMessage(), 0);
+        $out = Meldezentrale_ReadSummaries(self::MOD[$key], $part);
+        foreach (IPS_GetInstanceListByModuleID(self::MOD[$key]) as $id) {
+            if (!isset($out[$id])) {
+                $r['missing'][$id] = IPS_GetName($id);
             }
         }
         return $out;
@@ -168,97 +167,83 @@ class Tagesbericht extends IPSModule
 
     private function Collect(): array
     {
-        $r = ['faults' => [], 'batteries' => [], 'firmware' => [], 'kernel' => null, 'system' => [], 'radio' => [], 'counts' => []];
+        $r = ['faults' => [], 'dismissed' => [], 'batteries' => [], 'firmware' => [], 'ccu' => null, 'kernel' => null, 'system' => [], 'radio' => [], 'duty' => [], 'sources' => [], 'missing' => []];
+        $c = ['faults' => 0, 'errors' => 0, 'batteries' => 0, 'watch' => 0, 'updates' => 0, 'firmware' => 0, 'system' => 0, 'radio' => 0];
         if ($this->ReadPropertyBoolean('Sec_Faults')) {
-            foreach (['MZC' => 'CCU', 'MZS' => 'IP-Symcon'] as $p => $label) {
-                foreach ($this->Call($p, 'GetActive') as $list) {
-                    foreach ($list ?: [] as $a) {
-                        $a['log'] = $label;
+            foreach (['MZC', 'MZS'] as $p) {
+                foreach ($this->Read($p, 'faults', $r) as $sum) {
+                    $r['sources'][] = $sum['title'];
+                    foreach ($sum['active'] as $a) {
+                        $a['log'] = $sum['title'];
                         $r['faults'][] = $a;
                     }
-                }
-                // im Modul geloeschte, aber in der CCU weiter bestehende Stoerungen
-                foreach ($this->Call($p, 'GetDismissed') as $list) {
-                    foreach ($list ?: [] as $a) {
-                        $a['log'] = $label . ', in der Liste gelöscht';
-                        $r['faults'][] = $a;
+                    foreach ($sum['dismissed'] as $a) {
+                        $a['log'] = $sum['title'];
+                        $r['dismissed'][] = $a;
                     }
+                    $c['faults'] += $sum['counts']['total'];
+                    $c['errors'] += $sum['counts']['error'];
                 }
             }
-            usort($r['faults'], function ($a, $b) {
-                $o = ['ERROR' => 0, 'WARNING' => 1, 'NOTIFY' => 2, 'CUSTOM' => 3, 'SUCCESS' => 4];
-                return [$o[$a['sev']] ?? 9, $a['ts']] <=> [$o[$b['sev']] ?? 9, $b['ts']];
-            });
+            $order = ['ERROR' => 0, 'WARNING' => 1, 'NOTIFY' => 2, 'CUSTOM' => 3, 'SUCCESS' => 4];
+            $sort = function ($a, $b) use ($order) {
+                return [$order[$a['sev']] ?? 9, $a['ts']] <=> [$order[$b['sev']] ?? 9, $b['ts']];
+            };
+            usort($r['faults'], $sort);
+            usort($r['dismissed'], $sort);
         }
         if ($this->ReadPropertyBoolean('Sec_Batteries')) {
-            foreach ($this->Call('MZB', 'GetBatteries') as $list) {
-                foreach ($list ?: [] as $b) {
+            foreach ($this->Read('MZB', 'batteries', $r) as $sum) {
+                foreach ($sum['rows'] as $b) {
                     if (in_array($b['state'], ['low', 'watch'])) {
                         $r['batteries'][] = $b;
                     }
                 }
+                $c['batteries'] += $sum['counts']['low'];
+                $c['watch'] += $sum['counts']['watch'];
             }
             usort($r['batteries'], function ($a, $b) {
-                return [$a['state'] == 'low' ? 0 : 1, $a['voltage'] ?? 0] <=> [$b['state'] == 'low' ? 0 : 1, $b['voltage'] ?? 0];
+                return [$a['state'] == 'low' ? 0 : 1, $a['pct'] ?? 0] <=> [$b['state'] == 'low' ? 0 : 1, $b['pct'] ?? 0];
             });
         }
         if ($this->ReadPropertyBoolean('Sec_Updates')) {
-            foreach ($this->Call('MZC', 'GetFirmware') as $fw) {
-                foreach ($fw['devices'] ?? [] as $addr => $d) {
-                    if ($d['state'] != 'current') {
-                        $d['addr'] = $addr;
-                        $r['firmware'][] = $d;
-                    }
+            foreach ($this->Read('MZC', 'firmware', $r) as $sum) {
+                foreach ($sum['rows'] as $d) {
+                    $r['firmware'][] = $d;
                 }
-                if (!empty($fw['ccu']['installed']) && !empty($fw['ccu']['latest']) && version_compare($fw['ccu']['latest'], $fw['ccu']['installed'], '>')) {
-                    $r['ccu'] = $fw['ccu'];
+                $c['firmware'] += $sum['counts']['update'] + $sum['counts']['loading'];
+                if (!empty($sum['ccu'])) {
+                    $r['ccu'] = $sum['ccu'];
                 }
             }
-            foreach ($this->Call('MZY', 'GetUpdates') as $u) {
-                if (!empty($u['kernel']['update'])) {
-                    $r['kernel'] = $u['kernel'];
+            foreach ($this->Read('MZY', 'symcon', $r) as $sum) {
+                if (!empty($sum['update'])) {
+                    $r['kernel'] = $sum;
                 }
             }
+            $c['updates'] = $c['firmware'] + ($r['ccu'] ? 1 : 0) + ($r['kernel'] ? 1 : 0);
         }
         if ($this->ReadPropertyBoolean('Sec_System')) {
-            foreach ($this->Call('MZY', 'GetFindings') as $list) {
-                foreach ($list ?: [] as $f) {
+            foreach ($this->Read('MZY', 'system', $r) as $sum) {
+                foreach ($sum['rows'] as $f) {
                     $r['system'][] = $f;
                 }
+                $c['system'] += $sum['counts']['objects'];
             }
         }
         if ($this->ReadPropertyBoolean('Sec_Radio')) {
-            foreach ($this->Call('MZR', 'GetQuality') as $q) {
-                foreach ($q['devices'] ?? [] as $sn => $d) {
-                    if (($d['quality'] ?? '') == 'bad') {
-                        $d['sn'] = $sn;
-                        $r['radio'][] = $d;
-                    }
+            foreach ($this->Read('MZR', 'radio', $r) as $sum) {
+                foreach ($sum['bad'] as $d) {
+                    $r['radio'][] = $d;
                 }
-                foreach ($q['duty'] ?? [] as $x) {
-                    if ($x['value'] >= 80) {
-                        $r['duty'][] = $x;
-                    }
+                foreach ($sum['dutyHigh'] as $x) {
+                    $r['duty'][] = $x;
                 }
+                $c['radio'] += $sum['counts']['bad'];
             }
         }
-        $nUpd = count($r['firmware']) + ($r['kernel'] ? 1 : 0) + (!empty($r['ccu']) ? 1 : 0);
-        $r['counts'] = [
-            'faults'    => count($r['faults']),
-            'errors'    => count(array_filter($r['faults'], function ($a) {
-                return $a['sev'] == 'ERROR';
-            })),
-            'batteries' => count(array_filter($r['batteries'], function ($b) {
-                return $b['state'] == 'low';
-            })),
-            'watch'     => count(array_filter($r['batteries'], function ($b) {
-                return $b['state'] == 'watch';
-            })),
-            'updates'   => $nUpd,
-            'system'    => count($r['system']),
-            'radio'     => count($r['radio']) + count($r['duty'] ?? [])
-        ];
-        $r['total'] = $r['counts']['faults'] + $r['counts']['batteries'] + $r['counts']['updates'] + $r['counts']['system'] + $r['counts']['radio'];
+        $r['counts'] = $c;
+        $r['total'] = $c['faults'] + $c['batteries'] + $c['watch'] + $c['updates'] + $c['system'] + $c['radio'] + count($r['duty']);
         $r['ts'] = time();
         return $r;
     }
@@ -270,7 +255,7 @@ class Tagesbericht extends IPSModule
     private function Summary(array $r): string
     {
         $c = $r['counts'];
-        if ($r['total'] == 0 && $c['watch'] == 0) {
+        if ($r['total'] == 0) {
             return 'Alles in Ordnung ✓';
         }
         $p = [];
@@ -287,10 +272,13 @@ class Tagesbericht extends IPSModule
             $p[] = $c['updates'] . ' Update' . ($c['updates'] > 1 ? 's' : '');
         }
         if ($c['system']) {
-            $p[] = $c['system'] . ' defekte Objekte';
+            $p[] = $c['system'] . ' defekte Objekt' . ($c['system'] > 1 ? 'e' : '');
         }
         if ($c['radio']) {
             $p[] = $c['radio'] . '× Funk schlecht';
+        }
+        if ($r['duty']) {
+            $p[] = 'Duty Cycle hoch';
         }
         return implode(' · ', $p);
     }
@@ -305,11 +293,18 @@ class Tagesbericht extends IPSModule
                 $l[] = [self::SEV[$a['sev']][0] ?? $a['sev'], $a['source'] . (!empty($a['oid']) ? ' (' . $a['oid'] . ')' : '') . ' · ' . $a['text'] . ' · seit ' . date('d.m. H:i', (int) $a['ts']) . ' · ' . $a['log'], self::SEV[$a['sev']][1] ?? '#888'];
             }
             $s[] = ['Aktive Störungen', $l];
+            if ($r['dismissed']) {
+                $l = [];
+                foreach ($r['dismissed'] as $a) {
+                    $l[] = [self::SEV[$a['sev']][0] ?? $a['sev'], $a['source'] . (!empty($a['oid']) ? ' (' . $a['oid'] . ')' : '') . ' · ' . $a['text'] . ' · ' . $a['log'], self::SEV[$a['sev']][1] ?? '#888'];
+                }
+                $s[] = ['Ebenfalls aktiv, aber in der Liste gelöscht', $l];
+            }
         }
         if ($this->ReadPropertyBoolean('Sec_Batteries')) {
             $l = [];
             foreach ($r['batteries'] as $b) {
-                $l[] = [$b['state'] == 'low' ? 'schwach' : 'beobachten', $b['label'] . ($b['battery'] != '' ? ' · ' . $b['battery'] : '') . ' · ' . ($b['voltage'] !== null ? number_format((float) $b['voltage'], 2, ',', '') . ' V' : 'LOWBAT') . ($b['forecast'] ?? '' ? ' · Rest ' . $b['forecast'] : ''), $b['state'] == 'low' ? '#e53935' : '#f2b705'];
+                $l[] = [$b['state'] == 'low' ? 'schwach' : 'beobachten', $b['label'] . ($b['battery'] != '' ? ' · ' . $b['battery'] : '') . ' · ' . ($b['voltage'] !== null ? number_format((float) $b['voltage'], 2, ',', '') . ' V' : 'LOWBAT') . ($b['forecast'] ?? '' ? ' · ' . ($b['state'] == 'low' ? $b['forecast'] : 'Rest ' . $b['forecast']) : ''), $b['state'] == 'low' ? '#e53935' : '#f2b705'];
             }
             $s[] = ['Batterien', $l];
         }
@@ -322,14 +317,14 @@ class Tagesbericht extends IPSModule
                 $l[] = ['OpenCCU', $r['ccu']['installed'] . ' → ' . $r['ccu']['latest'], '#f08c2b'];
             }
             foreach ($r['firmware'] as $d) {
-                $l[] = ['Firmware', ($d['label'] ?? $d['addr']) . ' (' . $d['type'] . ') ' . $d['fw'] . ' → ' . ($d['avail'] ?: '?'), '#f08c2b'];
+                $l[] = [$d['statusText'] ?? 'Firmware', ($d['label'] ?? $d['addr']) . ' (' . ($d['type'] ?: '?') . ') ' . ($d['fw'] ?: '?') . ' → ' . ($d['avail'] ?: '?'), '#f08c2b'];
             }
             $s[] = ['Updates', $l];
         }
         if ($this->ReadPropertyBoolean('Sec_System')) {
             $l = [];
             foreach ($r['system'] as $f) {
-                $l[] = [self::SEV[$f['sev']][0] ?? '', $f['id'] . ' ' . (IPS_ObjectExists((int) $f['id']) ? IPS_GetName((int) $f['id']) : '') . ' · ' . $f['text'], self::SEV[$f['sev']][1] ?? '#888'];
+                $l[] = [self::SEV[$f['sev']][0] ?? '', ($f['kindText'] ?? '') . ' ' . $f['id'] . ' ' . ($f['name'] ?? '') . ' · ' . $f['text'], self::SEV[$f['sev']][1] ?? '#888'];
             }
             $s[] = ['Systemprüfung', $l];
         }
@@ -343,12 +338,19 @@ class Tagesbericht extends IPSModule
                 if ($d['peer'] !== null) {
                     $v[] = 'CCU ' . $d['peer'] . ' dBm';
                 }
-                $l[] = ['schlecht', ($d['name'] ?: $d['sn']) . ' · ' . implode(', ', $v), '#e53935'];
+                $l[] = ['schlecht', ($d['label'] ?? ($d['name'] ?: $d['sn'])) . ' · ' . implode(', ', $v), '#e53935'];
             }
             foreach ($r['duty'] ?? [] as $x) {
                 $l[] = ['Duty Cycle', $x['name'] . ' ' . $x['value'] . ' %', '#e53935'];
             }
             $s[] = ['Funk', $l];
+        }
+        if ($r['missing']) {
+            $l = [];
+            foreach ($r['missing'] as $id => $name) {
+                $l[] = ['kein Stand', $name . ' (' . $id . ') hat noch keine Werte geliefert. Instanz einmal öffnen und „Übernehmen“ drücken.', '#888'];
+            }
+            $s[] = ['Hinweis', $l];
         }
         return $s;
     }
@@ -372,7 +374,7 @@ class Tagesbericht extends IPSModule
     {
         $c = $r['counts'];
         $out = '<div style="font-weight:bold;margin-bottom:6px">Tagesbericht ' . date('d.m.Y, H:i', $r['ts']) . '</div><div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">';
-        foreach ([[$c['faults'], 'Störungen', '#e53935'], [$c['batteries'], 'Batterien schwach', '#f2b705'], [$c['updates'], 'Updates', '#f08c2b'], [$c['system'], 'defekte Objekte', '#e53935'], [$c['radio'], 'Funk schlecht', '#e53935']] as [$n, $l, $col]) {
+        foreach ([[$c['faults'], 'aktive Störungen', '#e53935'], [$c['batteries'], 'Batterie schwach', '#e53935'], [$c['watch'], 'Batterie beobachten', '#f2b705'], [$c['updates'], 'Updates', '#f08c2b'], [$c['system'], 'defekte Objekte', '#e53935'], [$c['radio'], 'Funk schlecht', '#e53935']] as [$n, $l, $col]) {
             $col = $n > 0 ? $col : '#34a853';
             $out .= '<div style="flex:1;min-width:110px;padding:6px;border-radius:8px;text-align:center;background:' . $col . '22"><b style="display:block;font-size:1.3em;color:' . $col . '">' . $n . '</b>' . $l . '</div>';
         }
