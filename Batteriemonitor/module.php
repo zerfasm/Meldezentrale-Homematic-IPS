@@ -56,6 +56,7 @@ class Batteriemonitor extends IPSModule
 
         $this->RegisterAttributeString('Watched', '[]');
         $this->RegisterAttributeString('DeviceTypes', '{}');
+        $this->RegisterAttributeString('Prefilled', '[]');
         $this->RegisterAttributeInteger('ListVariableID', 0);
         $this->RegisterAttributeInteger('HistoryVariableID', 0);
 
@@ -116,7 +117,17 @@ class Batteriemonitor extends IPSModule
         // automatisch erkannte Geraete zur Kontrolle anzeigen
         $values = [];
         $missing = 0;
+        $excluded = $this->LoadStore()['excluded'];
+        $optActive = [];
+        $optExcluded = [];
         foreach ($this->Devices() as $serial => $d) {
+            $text = $d['label'] . ' · ' . $serial;
+            if (isset($excluded[$serial])) {
+                $optExcluded[] = ['caption' => $text, 'value' => $serial];
+                $values[] = ['Serial' => $serial, 'Device' => $d['label'], 'Type' => $d['type'] ?: '?', 'Battery' => 'ausgeblendet', 'Voltage' => '', 'rowColor' => '#E0E0E0'];
+                continue;
+            }
+            $optActive[] = ['caption' => $text, 'value' => $serial];
             $bat = $this->BatteryFor($serial, $d['type']);
             if ($bat == '') {
                 $missing++;
@@ -153,6 +164,21 @@ class Batteriemonitor extends IPSModule
                 ['type' => 'NumberSpinner', 'name' => 'TrendDays', 'caption' => 'Zeitraum für den Spannungstrend', 'suffix' => 'Tage', 'minimum' => 7],
                 ['type' => 'CheckBox', 'name' => 'EnableArchive', 'caption' => 'Archivierung der Spannungs-Variablen automatisch einschalten (nötig für Trend und Prognose)'],
                 $detected,
+                [
+                    'type'    => 'ExpansionPanel',
+                    'caption' => 'Geräte ausblenden / wieder einblenden',
+                    'items'   => [
+                        ['type' => 'Label', 'caption' => 'Ausgeblendete Geräte erscheinen nicht mehr in der Batterieliste, auch nicht nach erneutem Einlesen.'],
+                        ['type' => 'RowLayout', 'items' => [
+                            ['type' => 'Select', 'name' => 'SelExclude', 'caption' => 'Gerät', 'options' => array_merge([['caption' => '– wählen –', 'value' => '']], $optActive)],
+                            ['type' => 'Button', 'caption' => 'Ausblenden', 'onClick' => 'if ($SelExclude != "") { MZB_ExcludeDevice($id, $SelExclude); echo "Ausgeblendet. Formular neu öffnen."; }']
+                        ]],
+                        ['type' => 'RowLayout', 'items' => [
+                            ['type' => 'Select', 'name' => 'SelInclude', 'caption' => 'Ausgeblendet', 'options' => array_merge([['caption' => '– wählen –', 'value' => '']], $optExcluded)],
+                            ['type' => 'Button', 'caption' => 'Wieder einblenden', 'onClick' => 'if ($SelInclude != "") { MZB_IncludeDevice($id, $SelInclude); echo "Wieder eingeblendet. Formular neu öffnen."; }']
+                        ]]
+                    ]
+                ],
                 [
                     'type'    => 'ExpansionPanel',
                     'caption' => 'Fehlende Batterietypen nachtragen (nur nötig, wenn oben etwas fehlt)',
@@ -439,12 +465,60 @@ class Batteriemonitor extends IPSModule
                 }
             }
         }
-        // Nur Geraete mit Batterie (LOWBAT vorhanden); Netzgeraete melden kein LOWBAT
+        // Nur Geraete mit Batterie: LOWBAT vorhanden und kein bekanntes Netzgeraet
+        // (manche BidCos-Aktoren wie HM-LC-Sw haben LOWBAT im Wartungskanal, obwohl sie keine Batterie haben)
         $devices = array_filter($devices, function ($d) {
-            return $d['lowbatVar'] > 0;
+            return $d['lowbatVar'] > 0 && !$this->IsMainsType($d['type'], $d['label']);
         });
         ksort($devices);
         return $devices;
+    }
+
+    // Netzbetriebene Geraete (Praefixe der Geraetetypen)
+    private const MAINS_PREFIXES = [
+        'HM-LC-', 'HM-ES-', 'HM-MOD-', 'HM-RCV-', 'HM-CFG-', 'HM-Sys-', 'HM-LGW', 'HM-OU-', 'HM-Dis-EP', 'HM-Sen-LI-O', 'HM-WDS100',
+        'HMW-', 'HmIPW-', 'HmIP-BSM', 'HmIP-BSL', 'HmIP-FSM', 'HmIP-FSI', 'HmIP-PS', 'HmIP-BROLL', 'HmIP-FROLL', 'HmIP-BBL', 'HmIP-FBL',
+        'HmIP-BDT', 'HmIP-PDT', 'HmIP-FDT', 'HmIP-DRSI', 'HmIP-DRDI', 'HmIP-DRBLI', 'HmIP-DRS', 'HmIP-HAP', 'HmIP-MIO16', 'HmIP-WHS2',
+        'HmIP-MOD-OC8', 'HmIP-MP3P', 'HmIP-BWTH', 'HmIP-WGC', 'HmIP-USBSM', 'HmIP-FAL', 'HmIP-WUA', 'HmIP-DLD', 'HmIP-CCU', 'HmIP-RCV', 'RPI-RF-MOD', 'CCU'
+    ];
+
+    private function IsMainsType(string $type, string $label): bool
+    {
+        $candidates = [$type];
+        if (preg_match('/\b(HM[\w-]+|HmIP[\w-]+)/i', $label, $m)) {
+            $candidates[] = $m[1];
+        }
+        foreach ($candidates as $c) {
+            if ($c == '') {
+                continue;
+            }
+            foreach (self::MAINS_PREFIXES as $p) {
+                if (stripos($c, $p) === 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Geraet dauerhaft ausblenden (Seriennummer) */
+    public function ExcludeDevice(string $Serial)
+    {
+        $this->WithStore(function (array &$store) use ($Serial) {
+            $store['excluded'][$Serial] = true;
+            return true;
+        });
+        $this->Render();
+    }
+
+    /** Ausgeblendetes Geraet wieder anzeigen */
+    public function IncludeDevice(string $Serial)
+    {
+        $this->WithStore(function (array &$store) use ($Serial) {
+            unset($store['excluded'][$Serial]);
+            return true;
+        });
+        $this->Render();
     }
 
     /** Geraetetypen per ReGa-Skript von der CCU lesen (HssType) */
@@ -538,13 +612,26 @@ class Batteriemonitor extends IPSModule
         $keys = array_map(function ($o) {
             return strtoupper(trim((string) $o['Key']));
         }, $over);
+        // jedes Geraet nur einmal vorschlagen: was du geloescht hast, kommt nicht wieder
+        $done = json_decode($this->ReadAttributeString('Prefilled'), true) ?: [];
+        if (count($done) == 0 && count($over) > 0) {
+            // Update von 1.7.3: nichts erneut vorschlagen, was schon einmal vorgeschlagen wurde
+            $this->WriteAttributeString('Prefilled', json_encode(array_keys($devices)));
+            return;
+        }
+        $excluded = $this->LoadStore()['excluded'];
         $added = false;
         foreach ($devices as $serial => $d) {
+            if (in_array($serial, $done) || isset($excluded[$serial])) {
+                continue;
+            }
+            $done[] = $serial;
             if ($this->BatteryFor($serial, $d['type']) == '' && !in_array(strtoupper($serial), $keys)) {
                 $over[] = ['Key' => $serial, 'Device' => $d['label'] . ($d['type'] != '' ? ' · ' . $d['type'] : ''), 'Battery' => ''];
                 $added = true;
             }
         }
+        $this->WriteAttributeString('Prefilled', json_encode($done));
         if ($added) {
             // asynchron, damit ApplyChanges nicht verschachtelt aufgerufen wird
             IPS_RunScriptText('IPS_SetProperty(' . $this->InstanceID . ', "BatteryOverrides", ' . var_export(json_encode($over), true) . '); IPS_ApplyChanges(' . $this->InstanceID . ');');
@@ -553,11 +640,6 @@ class Batteriemonitor extends IPSModule
 
     private function BatteryFor(string $serial, string $type): string
     {
-        // in der Visu gewaehlt
-        $store = $this->LoadStore();
-        if (!empty($store['battery'][$serial])) {
-            return (string) $store['battery'][$serial];
-        }
         $over = json_decode($this->ReadPropertyString('BatteryOverrides'), true) ?: [];
         foreach ($over as $o) {
             if (trim((string) $o['Battery']) == '') {
@@ -585,6 +667,9 @@ class Batteriemonitor extends IPSModule
         $store = $this->LoadStore();
         $rows = [];
         foreach ($this->Devices() as $serial => $d) {
+            if (isset($store['excluded'][$serial])) {
+                continue;
+            }
             $low = $d['lowbatVar'] > 0 && IPS_VariableExists($d['lowbatVar']) && (bool) GetValue($d['lowbatVar']);
             $v = ($d['voltageVar'] > 0 && IPS_VariableExists($d['voltageVar'])) ? (float) GetValue($d['voltageVar']) : null;
             if ($v !== null && $v <= 0) {
@@ -816,7 +901,8 @@ class Batteriemonitor extends IPSModule
                 . $td . $last . '</td>'
                 . $td . $life . '</td>'
                 . $td . $fc . '</td>'
-                . $td . '<a href="' . $hook . '?a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a></td>'
+                . $td . '<a href="' . $hook . '?a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> '
+                . '<a href="' . $hook . '?a=exclude&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Ausblenden\')" style="' . self::CSS_BTN . '" title="Gerät aus der Batterieliste entfernen">Ausblenden</a></td>'
                 . '</tr>';
         }
         if ($html == '') {
@@ -888,15 +974,21 @@ class Batteriemonitor extends IPSModule
     /** Batterietyp setzen (Visu oder Skript) */
     public function SetBattery(string $Serial, string $Battery)
     {
-        $this->WithStore(function (array &$store) use ($Serial, $Battery) {
-            if ($Battery == '') {
-                unset($store['battery'][$Serial]);
-            } else {
-                $store['battery'][$Serial] = $Battery;
+        // landet in "Fehlende Batterietypen nachtragen": dort kann man es auch wieder loeschen
+        $over = json_decode($this->ReadPropertyString('BatteryOverrides'), true) ?: [];
+        $found = false;
+        foreach ($over as &$o) {
+            if (strcasecmp(trim((string) $o['Key']), $Serial) == 0) {
+                $o['Battery'] = $Battery;
+                $found = true;
             }
-            return true;
-        });
-        $this->Render();
+        }
+        unset($o);
+        if (!$found) {
+            $d = $this->Devices()[$Serial] ?? null;
+            $over[] = ['Key' => $Serial, 'Device' => $d ? $d['label'] : '', 'Battery' => $Battery];
+        }
+        IPS_RunScriptText('IPS_SetProperty(' . $this->InstanceID . ', "BatteryOverrides", ' . var_export(json_encode($over), true) . '); IPS_ApplyChanges(' . $this->InstanceID . ');');
     }
 
     /** Tage als lesbare Dauer */
@@ -1003,6 +1095,9 @@ class Batteriemonitor extends IPSModule
                 case 'del':
                     $this->DeleteHistoryEntry((int) ($_GET['id'] ?? 0));
                     break;
+                case 'exclude':
+                    $this->ExcludeDevice((string) ($_GET['serial'] ?? ''));
+                    break;
                 case 'setbat':
                     $bat = (string) ($_GET['bat'] ?? '');
                     if (in_array($bat, self::BATTERY_OPTIONS)) {
@@ -1053,7 +1148,7 @@ class Batteriemonitor extends IPSModule
         if (!is_array($store)) {
             $store = [];
         }
-        return $store + ['seq' => 0, 'history' => [], 'voltage' => [], 'battery' => []];
+        return $store + ['seq' => 0, 'history' => [], 'voltage' => [], 'battery' => [], 'excluded' => []];
     }
 
     private function WithStore(callable $fn): void
