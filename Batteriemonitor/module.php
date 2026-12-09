@@ -49,6 +49,7 @@ class Batteriemonitor extends IPSModule
 
         $this->RegisterPropertyFloat('JumpThreshold', 0.3);
         $this->RegisterPropertyBoolean('EnableArchive', true);
+        $this->RegisterPropertyBoolean('ShowListSummary', true);
         $this->RegisterPropertyInteger('TrendDays', 30);
         $this->RegisterPropertyString('BatteryOverrides', '[]');
         $this->RegisterPropertyBoolean('UseServiceCategory', true);
@@ -163,6 +164,7 @@ class Batteriemonitor extends IPSModule
                 ['type' => 'Label', 'caption' => 'Überwacht die Batterien aller Homematic-Geräte (BidCos und HmIP).'],
                 ['type' => 'NumberSpinner', 'name' => 'JumpThreshold', 'caption' => 'Wechsel erkennen bei Spannungsanstieg ab', 'suffix' => 'V', 'digits' => 2],
                 ['type' => 'NumberSpinner', 'name' => 'TrendDays', 'caption' => 'Zeitraum für den Spannungstrend', 'suffix' => 'Tage', 'minimum' => 7],
+                ['type' => 'CheckBox', 'name' => 'ShowListSummary', 'caption' => 'Übersicht (schwach / beobachten / OK / Geräte gesamt) über der Batterieliste anzeigen'],
                 ['type' => 'CheckBox', 'name' => 'EnableArchive', 'caption' => 'Archivierung der Spannungs-Variablen automatisch einschalten (nötig für Trend und Prognose)'],
                 $detected,
                 [
@@ -912,6 +914,9 @@ class Batteriemonitor extends IPSModule
             $sum .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $colors[$k] . '22"><b style="display:block;font-size:1.4em;color:' . $colors[$k] . '">' . $count[$k] . '</b>' . $l . '</div>';
         }
         $sum .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:#00a89622"><b style="display:block;font-size:1.4em;color:#00a896">' . count($rows) . '</b>Geräte gesamt</div></div>';
+        if (!$this->ReadPropertyBoolean('ShowListSummary')) {
+            $sum = '';
+        }
 
         // Wechsel je Geraet fuer das Popup
         $byDevice = [];

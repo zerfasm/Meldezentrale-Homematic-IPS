@@ -66,7 +66,7 @@ Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen`
 
 Dritte Instanz **Batteriemonitor** (Präfix `MZB_`). Sie legt im Ordner Servicemeldungen zwei Variablen an:
 
-- **Batterieliste:** alle batteriebetriebenen Homematic-Geräte (BidCos und HmIP), die schwächsten oben. Je Gerät stehen dort Zustand, ID, Seriennummer, Typ, Batterie, Spannung, Trend, letzter Wechsel, wie lange die Batterie gehalten hat (zuletzt und im Durchschnitt), geschätzte Restlaufzeit und der Button *Gewechselt*.
+- **Batterieliste:** alle batteriebetriebenen Homematic-Geräte (BidCos und HmIP), die schwächsten oben. Je Gerät stehen dort Zustand, ID, Seriennummer, Typ, Batterie, Spannung, Trend, letzter Wechsel, wie lange die Batterie gehalten hat (zuletzt und im Durchschnitt), geschätzte Restlaufzeit und der Button *Gewechselt*. Die Übersicht darüber (schwach / beobachten / OK / Geräte gesamt) lässt sich in der Instanz-Konfiguration ausschalten, sie steht auch in der Batteriestatistik.
 - **Batteriewechsel-Historie:** jeder Wechsel mit Datum, Spannung vorher und nachher, wie lange die alte Batterie gehalten hat (mit Zeitraum) und wodurch der Wechsel erkannt wurde. Mit `Historie: Gerät` und `Historie: Zeitraum` filterst du die Liste. Ein versehentlich erfasster Wechsel lässt sich per `Löschen` entfernen (auch in der Historie je Gerät); die Haltedauer der übrigen Wechsel wird danach neu berechnet.
 
 Außerdem gibt es die Variable **Batteriestatistik**. Sie zeigt den aktuellen Zustand, eine Einkaufsliste für die nächsten 3 Monate, den Bestand je Batterietyp mit dem Verbrauch der letzten 12 Monate, die Wechsel pro Monat und Jahr, die Ø Haltedauer je Gerätetyp und die 3 Geräte mit der kürzesten Laufzeit.
