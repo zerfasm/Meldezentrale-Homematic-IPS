@@ -190,7 +190,7 @@ class Batteriemonitor extends IPSModule
                         'delete'   => true,
                         'columns'  => [
                             ['caption' => 'Seriennummer oder Gerätetyp', 'name' => 'Key', 'width' => '220px', 'add' => '', 'edit' => ['type' => 'ValidationTextBox']],
-                            ['caption' => 'Gerät', 'name' => 'Device', 'width' => 'auto', 'add' => ''],
+                            ['caption' => 'Bezeichnung (leer = automatisch)', 'name' => 'Device', 'width' => 'auto', 'add' => '', 'edit' => ['type' => 'ValidationTextBox']],
                             ['caption' => 'Batterie (Doppelklick zum Auswählen)', 'name' => 'Battery', 'width' => '260px', 'add' => '', 'edit' => ['type' => 'Select', 'options' => $this->BatteryOptions(true)]]
                         ]
                     ]]
@@ -613,6 +613,25 @@ class Batteriemonitor extends IPSModule
             return strtoupper(trim((string) $o['Key']));
         }, $over);
         // jedes Geraet nur einmal vorschlagen: was du geloescht hast, kommt nicht wieder
+        // leere Vorschlags-Zeilen von Geraeten entfernen, die keine Batteriegeraete (mehr) sind, z. B. HM-LC-Sw1-FM
+        $before = count($over);
+        $over = array_values(array_filter($over, function ($o) use ($devices) {
+            $key = trim((string) $o['Key']);
+            return trim((string) $o['Battery']) != '' || isset($devices[$key]) || !preg_match('/^[A-Za-z0-9]{8,}$/', $key);
+        }));
+        // fehlende Bezeichnung automatisch aus der Homematic-Instanz fuellen
+        foreach ($over as &$o) {
+            $key = trim((string) $o['Key']);
+            if (trim((string) ($o['Device'] ?? '')) == '' && isset($devices[$key])) {
+                $o['Device'] = $devices[$key]['label'] . ($devices[$key]['type'] != '' ? ' · ' . $devices[$key]['type'] : '');
+                $before = -1;
+            }
+        }
+        unset($o);
+        if (count($over) != $before) {
+            IPS_RunScriptText('IPS_SetProperty(' . $this->InstanceID . ', "BatteryOverrides", ' . var_export(json_encode($over), true) . '); IPS_ApplyChanges(' . $this->InstanceID . ');');
+            return;
+        }
         $done = json_decode($this->ReadAttributeString('Prefilled'), true) ?: [];
         if (count($done) == 0 && count($over) > 0) {
             // Update von 1.7.3: nichts erneut vorschlagen, was schon einmal vorgeschlagen wurde
@@ -862,6 +881,26 @@ class Batteriemonitor extends IPSModule
         }
         $sum .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:#00a89622"><b style="display:block;font-size:1.4em;color:#00a896">' . count($rows) . '</b>Geräte gesamt</div></div>';
 
+        // Wechsel je Geraet fuer das Popup
+        $byDevice = [];
+        $histCount = [];
+        $hist = $this->LoadStore()['history'];
+        usort($hist, function ($a, $b) {
+            return $b['ts'] <=> $a['ts'];
+        });
+        foreach ($hist as $h) {
+            $histCount[$h['serial']] = ($histCount[$h['serial']] ?? 0) + 1;
+            $byDevice[$h['serial']][] = [
+                'd' => date('d.m.Y H:i', $h['ts']),
+                'v' => ($h['before'] === null && $h['after'] === null) ? '– (nur LOWBAT)' : $this->FmtV($h['before']) . ' → ' . $this->FmtV($h['after']),
+                'l' => $h['days'] === null ? 'erster erfasster Wechsel' : $this->Duration((int) $h['days']) . ' (' . date('d.m.Y', $h['ts'] - $h['days'] * 86400) . ' – ' . date('d.m.Y', $h['ts']) . ')',
+                's' => $h['source']
+            ];
+        }
+        $names = [];
+        foreach ($rows as $r) {
+            $names[$r['serial']] = $r['label'] . ' · ' . $r['serial'];
+        }
         $html = '';
         foreach ($rows as $r) {
             $c = $colors[$r['state']];
@@ -902,6 +941,7 @@ class Batteriemonitor extends IPSModule
                 . $td . $life . '</td>'
                 . $td . $fc . '</td>'
                 . $td . '<a href="' . $hook . '?a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> '
+                . '<a href="#" onclick="return mzbHist(\'' . htmlspecialchars($r['serial'], ENT_QUOTES) . '\')" style="' . self::CSS_BTN . '">Historie (' . ($histCount[$r['serial']] ?? 0) . ')</a> '
                 . '<a href="' . $hook . '?a=exclude&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Ausblenden\')" style="' . self::CSS_BTN . '" title="Gerät aus der Batterieliste entfernen">Ausblenden</a></td>'
                 . '</tr>';
         }
@@ -909,7 +949,32 @@ class Batteriemonitor extends IPSModule
             $html = '<tr><td colspan="12" style="' . self::CSS_TD . ';opacity:.6">Keine batteriebetriebenen Homematic-Geräte gefunden</td></tr>';
         }
         $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th></th></tr>';
-        return $this->Script() . $sum . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>';
+        return $this->Script() . $this->PopupScript($byDevice, $names) . $sum . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>';
+    }
+
+    private function FmtV($v): string
+    {
+        return $v === null ? '?' : number_format((float) $v, 2, ',', '') . ' V';
+    }
+
+    /** Popup mit der Wechsel-Historie eines Geraets (innerhalb der HTML-Box) */
+    private function PopupScript(array $byDevice, array $names): string
+    {
+        $data = json_encode(['h' => $byDevice, 'n' => $names], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+        return '<div id="mzbPop" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99;align-items:flex-start;justify-content:center;overflow:auto">'
+            . '<div style="background:var(--card-color,#fff);color:var(--content-color,#222);margin:16px;padding:14px 16px;border-radius:10px;max-width:900px;width:100%;box-shadow:0 4px 16px rgba(0,0,0,.3)">'
+            . '<div style="display:flex;align-items:center;margin-bottom:8px"><b id="mzbPopT" style="flex:1"></b>'
+            . '<a href="#" onclick="document.getElementById(\'mzbPop\').style.display=\'none\';return false;" style="' . self::CSS_BTN . '">Schließen</a></div>'
+            . '<div id="mzbPopB"></div></div></div>'
+            . '<script>var MZB=' . $data . ';'
+            . 'function mzbE(s){var d=document.createElement("div");d.textContent=s;return d.innerHTML;}'
+            . 'function mzbHist(sn){var l=MZB.h[sn]||[];var td=\'<td style="' . self::CSS_TD . '">\';'
+            . 'var h=\'<table style="width:100%;border-collapse:collapse;font-size:.9em"><tr style="text-align:left;opacity:.7"><th>Datum</th><th>Spannung vorher → nachher</th><th>Gehalten</th><th>Erkannt durch</th></tr>\';'
+            . 'for(var i=0;i<l.length;i++){h+="<tr>"+td+mzbE(l[i].d)+"</td>"+td+mzbE(l[i].v)+"</td>"+td+mzbE(l[i].l)+"</td>"+td+mzbE(l[i].s)+"</td></tr>";}'
+            . 'if(!l.length){h+="<tr>"+td+"Noch keine Batteriewechsel erfasst</td></tr>";}'
+            . 'document.getElementById("mzbPopT").textContent="Wechsel-Historie: "+(MZB.n[sn]||sn);'
+            . 'document.getElementById("mzbPopB").innerHTML=h+"</table>";'
+            . 'document.getElementById("mzbPop").style.display="flex";return false;}</script>';
     }
 
     private function HtmlHistory(): string
