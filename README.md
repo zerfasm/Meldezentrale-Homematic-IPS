@@ -38,7 +38,7 @@ Voraussetzung: IP-Symcon **7.1 oder neuer** (für die eigene Kachel).
 
 **Was wird geloggt?** (Instanz-Konfiguration): Schweregrade und Themen an- oder abwählen, dazu Ausnahmen nach Quelle/Gerät oder Text. Muster: einfacher Text mit `*` als Platzhalter (Groß-/Kleinschreibung egal) oder `/Regex/`.
 
-**Was wird angezeigt?** (Kachel): Filter nach Schweregrad und Thema, Suche, Umschalten zwischen *Aktiv* und *Protokoll*. Die Auswahl merkt sich die Kachel pro Gerät.
+**Was wird angezeigt?** (Kachel): Jede Meldung hat die Buttons *OK* (quittieren) und *Löschen*, oben gibt es *Alle quittieren* und *Leeren*. Löschen braucht zwei Taps. Außerdem: Filter nach Schweregrad und Thema, Suche, Umschalten zwischen *Aktiv* und *Protokoll*. Die Auswahl merkt sich die Kachel pro Gerät.
 
 **Speicherung:** Pro Instanz eine JSON-Datei in `<Symcon-Verzeichnis>/Meldezentrale/<InstanzID>.json`. Standard: höchstens 1000 Einträge und 30 Tage. Gleiche Meldungen innerhalb von 5 Minuten werden zu einem Eintrag mit Zähler (z. B. „12×“) zusammengefasst.
 
@@ -46,13 +46,15 @@ Voraussetzung: IP-Symcon **7.1 oder neuer** (für die eigene Kachel).
 
 ### CCU-Systemprotokoll (optional)
 
+Die Log-Level der CCU werden so übernommen: Fatal und Error als *Fehler*, Warning als *Warnung*, Notification, Info, Debug und Trace als *Hinweis*. Das Original-Level steht in eckigen Klammern vor dem Text, z. B. `[Fatal]`. In der Instanz stellst du ein, ab welchem Level übernommen wird.
+
 1. In der CCU-Instanz unter „Übergeordnete Instanz“ einen **UDP-Socket** anlegen: Bind-Port z. B. `1514`, Host leer lassen, Socket öffnen.
 2. In der RaspberryMatic-WebUI die Weiterleitung des Systemprotokolls (Remote-Syslog) an die IP des Symcon-Servers und Port `1514` einschalten. Bei RaspberryMatic findest du das unter *Einstellungen → Systemsteuerung*. Der genaue Menüname kann je nach Version abweichen.
 3. Optional in der Instanz „Nur von dieser IP annehmen“ auf die CCU-IP setzen.
 
 ## Statusvariablen
 
-`Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen`, `Letzte Meldung`. Diese Variablen kannst du archivieren und in Ablaufplänen nutzen, z. B. „wenn Batterie schwach > 0, dann …“.
+`Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen`, `Letzte Meldung` und `Meldungsliste` (HTML-Tabelle aller Meldungen, neueste zuerst, mit Datum, Uhrzeit und Objekt-ID; Anzahl unter *Speicherung* einstellbar). Diese Variablen kannst du archivieren und in Ablaufplänen nutzen, z. B. „wenn Batterie schwach > 0, dann …“.
 
 ## Befehle für Skripte
 
@@ -72,6 +74,7 @@ $aktiv  = json_decode(MZC_GetActive($id), true);
 
 // Quittieren / Aufräumen
 MZC_AcknowledgeAll($id);
+MZC_DeleteEntry($id, 123);      // einzelne Meldung löschen
 MZC_ClearLog($id);              // Protokoll leeren, aktive Störungen bleiben
 
 // Nur CCU

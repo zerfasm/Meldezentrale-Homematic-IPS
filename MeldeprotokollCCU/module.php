@@ -103,10 +103,12 @@ class MeldeprotokollCCU extends MeldezentraleBase
                     [
                         'type'    => 'Select', 'name' => 'SyslogMinSeverity', 'caption' => 'Ab Schweregrad übernehmen',
                         'options' => [
-                            ['caption' => 'Fehler (err)', 'value' => 3],
-                            ['caption' => 'Warnung (warning)', 'value' => 4],
-                            ['caption' => 'Hinweis (notice)', 'value' => 5],
-                            ['caption' => 'Info (info)', 'value' => 6]
+                            ['caption' => 'Fatal', 'value' => 2],
+                            ['caption' => 'Error', 'value' => 3],
+                            ['caption' => 'Warning', 'value' => 4],
+                            ['caption' => 'Notification', 'value' => 5],
+                            ['caption' => 'Info', 'value' => 6],
+                            ['caption' => 'Debug / Trace / All', 'value' => 7]
                         ]
                     ],
                     ['type' => 'ValidationTextBox', 'name' => 'SyslogAllowedIP', 'caption' => 'Nur von dieser IP annehmen (leer = alle)']
@@ -183,7 +185,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
             $msgs = @HM_ReadServiceMessages($sid);
             if (!is_array($msgs)) {
                 $failed = true;
-                $this->SetActive('CCU:CONN:' . $sid, 'ERROR', 'REACH', $this->ObjectLabel($sid), 'CCU nicht erreichbar, Servicemeldungen konnten nicht gelesen werden');
+                $this->SetActive('CCU:CONN:' . $sid, 'ERROR', 'REACH', $this->ObjectLabel($sid), 'CCU nicht erreichbar, Servicemeldungen konnten nicht gelesen werden', null, $sid);
                 continue;
             }
             $this->ClearActive('CCU:CONN:' . $sid, 'CCU wieder erreichbar');
@@ -255,8 +257,10 @@ class MeldeprotokollCCU extends MeldezentraleBase
         if ($severity > $this->ReadPropertyInteger('SyslogMinSeverity')) {
             return;
         }
+        // Fatal/Error -> Fehler, Warning -> Warnung, Notification/Info/Debug/Trace -> Hinweis
         $sev = $severity <= 3 ? 'ERROR' : ($severity == 4 ? 'WARNING' : 'NOTIFY');
-        $this->AddEntry($sev, 'SYSTEM', 'CCU · ' . $prog, trim($text));
+        $level = ['Fatal', 'Fatal', 'Fatal', 'Error', 'Warning', 'Notification', 'Info', 'Debug'][$severity];
+        $this->AddEntry($sev, 'SYSTEM', 'CCU · ' . $prog, '[' . $level . '] ' . trim($text));
     }
 
     private function HandleMaintenanceVariable(int $vid, $value): void
@@ -292,7 +296,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
             $text .= ' (Wert ' . ($vid > 0 ? GetValueFormatted($vid) : (string) $value) . ')';
         }
         $text .= ' · ' . $serial;
-        $this->SetActive('HM:' . $serial . ':' . $code, $def[0], $def[1], $this->DeviceLabel($serial), $text);
+        $this->SetActive('HM:' . $serial . ':' . $code, $def[0], $def[1], $this->DeviceLabel($serial), $text, null, $this->DeviceInstanceID($serial));
     }
 
     private function HeldByVariable(string $key): bool
@@ -382,11 +386,19 @@ class MeldeprotokollCCU extends MeldezentraleBase
                 $channel = (int) substr($address, strlen($s) + 1);
                 // bevorzugt Kanal 1 (Hauptfunktion), sonst den niedrigsten Kanal
                 if (!isset($map[$s]) || $map[$s]['ch'] == 0 || ($channel != 0 && $channel < $map[$s]['ch'])) {
-                    $map[$s] = ['ch' => $channel, 'label' => $this->ObjectLabel($iid)];
+                    $map[$s] = ['ch' => $channel, 'label' => $this->ObjectLabel($iid), 'id' => $iid];
                 }
             }
             $this->SetBuffer('Devices', json_encode($map));
         }
         return $map[$serial]['label'] ?? $serial;
+    }
+
+    /** Seriennummer -> Instanz-ID in Symcon (0 = unbekannt) */
+    private function DeviceInstanceID(string $serial): int
+    {
+        $this->DeviceLabel($serial);
+        $map = json_decode($this->GetBuffer('Devices'), true);
+        return (int) ($map[$serial]['id'] ?? 0);
     }
 }

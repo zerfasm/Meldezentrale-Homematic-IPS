@@ -60,6 +60,7 @@ abstract class MeldezentraleBase extends IPSModule
         $this->RegisterPropertyInteger('MaxEntries', 1000);
         $this->RegisterPropertyInteger('MaxAgeDays', 30);
         $this->RegisterPropertyInteger('DedupSeconds', 300);
+        $this->RegisterPropertyInteger('ListEntries', 100);
 
         // Was wird geloggt
         foreach (array_keys(self::SEVERITIES) as $sev) {
@@ -89,12 +90,20 @@ abstract class MeldezentraleBase extends IPSModule
     {
         parent::ApplyChanges();
 
-        $this->RegisterVariableInteger('ActiveTotal', 'Aktive Störungen', '', 10);
-        $this->RegisterVariableInteger('ActiveError', 'Aktive Fehler', '', 11);
-        $this->RegisterVariableInteger('ActiveBattery', 'Batterie schwach', '', 12);
-        $this->RegisterVariableInteger('ActiveReach', 'Nicht erreichbar', '', 13);
-        $this->RegisterVariableInteger('Unacked', 'Unquittierte Meldungen', '', 14);
+        // Eigenes Profil, damit die Zaehler in jeder Visualisierung eine Zahl zeigen
+        if (!IPS_VariableProfileExists('Meldezentrale.Anzahl')) {
+            IPS_CreateVariableProfile('Meldezentrale.Anzahl', 1);
+            IPS_SetVariableProfileDigits('Meldezentrale.Anzahl', 0);
+            IPS_SetVariableProfileText('Meldezentrale.Anzahl', '', '');
+            IPS_SetVariableProfileIcon('Meldezentrale.Anzahl', 'Warning');
+        }
+        $this->RegisterVariableInteger('ActiveTotal', 'Aktive Störungen', 'Meldezentrale.Anzahl', 10);
+        $this->RegisterVariableInteger('ActiveError', 'Aktive Fehler', 'Meldezentrale.Anzahl', 11);
+        $this->RegisterVariableInteger('ActiveBattery', 'Batterie schwach', 'Meldezentrale.Anzahl', 12);
+        $this->RegisterVariableInteger('ActiveReach', 'Nicht erreichbar', 'Meldezentrale.Anzahl', 13);
+        $this->RegisterVariableInteger('Unacked', 'Unquittierte Meldungen', 'Meldezentrale.Anzahl', 14);
         $this->RegisterVariableString('LastMessage', 'Letzte Meldung', '', 15);
+        $this->RegisterVariableString('MessageList', 'Meldungsliste', '~HTMLBox', 16);
 
         $this->WithStore(function (array &$store) {
             $this->Prune($store);
@@ -114,6 +123,9 @@ abstract class MeldezentraleBase extends IPSModule
         switch ($Ident) {
             case 'Ack':
                 $this->Acknowledge((int) $Value);
+                break;
+            case 'Delete':
+                $this->DeleteEntry((int) $Value);
                 break;
             case 'AckAll':
                 $this->AcknowledgeAll();
@@ -220,6 +232,24 @@ abstract class MeldezentraleBase extends IPSModule
         $this->RefreshOutputs();
     }
 
+    /** Einzelne Meldung loeschen. Ist sie eine aktive Stoerung, wird diese ebenfalls entfernt
+     *  (sie erscheint wieder, falls die Ursache weiter besteht). */
+    public function DeleteEntry(int $EntryID)
+    {
+        $this->WithStore(function (array &$store) use ($EntryID) {
+            $store['entries'] = array_values(array_filter($store['entries'], function ($e) use ($EntryID) {
+                return $e['id'] != $EntryID;
+            }));
+            foreach ($store['active'] as $k => $a) {
+                if ($a['id'] == $EntryID) {
+                    unset($store['active'][$k]);
+                }
+            }
+            return true;
+        });
+        $this->RefreshOutputs();
+    }
+
     public function AcknowledgeAll()
     {
         $this->WithStore(function (array &$store) {
@@ -286,7 +316,7 @@ abstract class MeldezentraleBase extends IPSModule
     }
 
     /** Einfaches Ereignis protokollieren */
-    protected function AddEntry(string $sev, string $topic, string $source, string $text, string $key = '', string $state = 'event', ?int $ts = null): bool
+    protected function AddEntry(string $sev, string $topic, string $source, string $text, string $key = '', string $state = 'event', ?int $ts = null, int $oid = 0): bool
     {
         if (!$this->ShouldLog($sev, $topic, $source, $text)) {
             return false;
@@ -294,7 +324,7 @@ abstract class MeldezentraleBase extends IPSModule
         $ts = $ts ?: time();
         $dedup = $this->ReadPropertyInteger('DedupSeconds');
         $entry = null;
-        $this->WithStore(function (array &$store) use ($sev, $topic, $source, $text, $key, $state, $ts, $dedup, &$entry) {
+        $this->WithStore(function (array &$store) use ($sev, $topic, $source, $text, $key, $state, $ts, $dedup, $oid, &$entry) {
             // Gleiche Meldung kurz hintereinander zusammenfassen
             if ($dedup > 0 && $state == 'event') {
                 for ($i = count($store['entries']) - 1; $i >= 0 && $i >= count($store['entries']) - 50; $i--) {
@@ -309,7 +339,7 @@ abstract class MeldezentraleBase extends IPSModule
                     unset($e);
                 }
             }
-            $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, $state, $ts);
+            $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, $state, $ts, $oid);
             $store['entries'][] = $entry;
             $this->Prune($store);
             return true;
@@ -322,14 +352,14 @@ abstract class MeldezentraleBase extends IPSModule
     }
 
     /** Zustand setzen. Gibt true zurueck, wenn er neu ist. */
-    protected function SetActive(string $key, string $sev, string $topic, string $source, string $text, ?int $ts = null): bool
+    protected function SetActive(string $key, string $sev, string $topic, string $source, string $text, ?int $ts = null, int $oid = 0): bool
     {
         if (!$this->ShouldLog($sev, $topic, $source, $text)) {
             return false;
         }
         $ts = $ts ?: time();
         $entry = null;
-        $this->WithStore(function (array &$store) use ($key, $sev, $topic, $source, $text, $ts, &$entry) {
+        $this->WithStore(function (array &$store) use ($key, $sev, $topic, $source, $text, $ts, $oid, &$entry) {
             if (isset($store['active'][$key])) {
                 // Schon aktiv: nur Text/Schweregrad aktualisieren
                 $a = &$store['active'][$key];
@@ -340,7 +370,7 @@ abstract class MeldezentraleBase extends IPSModule
                 $a['sev'] = $sev;
                 return true;
             }
-            $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, 'active', $ts);
+            $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, 'active', $ts, $oid);
             $store['entries'][] = $entry;
             $store['active'][$key] = $entry;
             $this->Prune($store);
@@ -374,7 +404,7 @@ abstract class MeldezentraleBase extends IPSModule
             }
             unset($e);
             if ($text != '' && $this->ShouldLog('SUCCESS', $old['topic'], $old['source'], $text)) {
-                $entry = $this->MakeEntry($store, 'SUCCESS', $old['topic'], $old['source'], $text, $key, 'resolved', time());
+                $entry = $this->MakeEntry($store, 'SUCCESS', $old['topic'], $old['source'], $text, $key, 'resolved', time(), (int) ($old['oid'] ?? 0));
                 $entry['ack'] = true;
                 $store['entries'][] = $entry;
                 $this->Prune($store);
@@ -404,7 +434,7 @@ abstract class MeldezentraleBase extends IPSModule
         return $keys;
     }
 
-    private function MakeEntry(array &$store, string $sev, string $topic, string $source, string $text, string $key, string $state, int $ts): array
+    private function MakeEntry(array &$store, string $sev, string $topic, string $source, string $text, string $key, string $state, int $ts, int $oid = 0): array
     {
         $store['seq'] = ($store['seq'] ?? 0) + 1;
         return [
@@ -416,6 +446,7 @@ abstract class MeldezentraleBase extends IPSModule
             'text'   => $text,
             'key'    => $key,
             'state'  => $state,
+            'oid'    => $oid,
             'count'  => 1,
             'ack'    => in_array($sev, ['SUCCESS', 'NOTIFY'])
         ];
@@ -521,13 +552,42 @@ abstract class MeldezentraleBase extends IPSModule
         if ($last) {
             $this->SetIfChanged('LastMessage', date('d.m.Y H:i', $last['ts']) . ' ' . self::SEVERITIES[$last['sev']] . ': ' . $last['source'] . ' – ' . $last['text']);
         }
+        $this->SetIfChanged('MessageList', $this->BuildHtmlList($store));
         $this->UpdateVisualizationValue(json_encode($this->BuildVisuPayload($store)));
+    }
+
+    /** Alle Meldungen als HTML-Tabelle, neueste zuerst (fuer Variable "Meldungsliste") */
+    protected function BuildHtmlList(array $store): string
+    {
+        $colors = ['ERROR' => '#e53935', 'WARNING' => '#f2b705', 'NOTIFY' => '#f08c2b', 'SUCCESS' => '#34a853', 'CUSTOM' => '#00a896'];
+        $limit = max(1, $this->ReadPropertyInteger('ListEntries'));
+        $rows = '';
+        foreach (array_reverse(array_slice($store['entries'], -$limit)) as $e) {
+            $c = $colors[$e['sev']];
+            $state = $e['state'] == 'active' ? ' <b>(aktiv)</b>' : '';
+            $count = $e['count'] > 1 ? ' <b>' . $e['count'] . '×</b>' : '';
+            $oid = !empty($e['oid']) ? $e['oid'] : '';
+            $rows .= '<tr style="border-left:4px solid ' . $c . '">'
+                . '<td style="white-space:nowrap">' . date('d.m.Y H:i:s', $e['ts']) . '</td>'
+                . '<td style="color:' . $c . ';font-weight:bold">' . self::SEVERITIES[$e['sev']] . '</td>'
+                . '<td>' . self::TOPICS[$e['topic']] . '</td>'
+                . '<td>' . $oid . '</td>'
+                . '<td>' . htmlspecialchars($e['source']) . '</td>'
+                . '<td>' . htmlspecialchars($e['text']) . $count . $state . '</td></tr>';
+        }
+        if ($rows == '') {
+            $rows = '<tr><td colspan="6" style="opacity:.6">Keine Meldungen</td></tr>';
+        }
+        return '<table style="width:100%;border-collapse:collapse;font-size:.9em">'
+            . '<tr style="text-align:left;opacity:.7"><th>Datum / Uhrzeit</th><th>Schweregrad</th><th>Thema</th><th>ID</th><th>Quelle</th><th>Meldung</th></tr>'
+            . str_replace('<td>', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25)">', str_replace('<td style="', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25);', $rows))
+            . '</table>';
     }
 
     private function SetIfChanged(string $ident, $value): void
     {
         $id = @$this->GetIDForIdent($ident);
-        if ($id && GetValue($id) !== $value) {
+        if ($id && (GetValue($id) !== $value || IPS_GetVariable($id)['VariableUpdated'] == 0)) {
             $this->SetValue($ident, $value);
         }
     }
@@ -634,6 +694,7 @@ abstract class MeldezentraleBase extends IPSModule
                 'items'   => [
                     ['type' => 'NumberSpinner', 'name' => 'MaxEntries', 'caption' => 'Maximale Anzahl Einträge', 'minimum' => 10],
                     ['type' => 'NumberSpinner', 'name' => 'MaxAgeDays', 'caption' => 'Einträge löschen nach', 'suffix' => 'Tagen (0 = nie)', 'minimum' => 0],
+                    ['type' => 'NumberSpinner', 'name' => 'ListEntries', 'caption' => 'Einträge in der Variable "Meldungsliste"', 'minimum' => 1],
                     ['type' => 'NumberSpinner', 'name' => 'DedupSeconds', 'caption' => 'Gleiche Meldungen zusammenfassen innerhalb von', 'suffix' => 'Sekunden (0 = aus)', 'minimum' => 0]
                 ]
             ],

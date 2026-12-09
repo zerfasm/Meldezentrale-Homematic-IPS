@@ -179,7 +179,9 @@ class MeldeprotokollSymcon extends MeldezentraleBase
 
         $topic = 'SYSTEM';
         $source = $senderText;
+        $oid = 0;
         if ($senderID > 0 && IPS_ObjectExists($senderID)) {
+            $oid = $senderID;
             $source = $this->ObjectLabel($senderID);
             if (IPS_ScriptExists($senderID)) {
                 $topic = 'SCRIPT';
@@ -188,10 +190,20 @@ class MeldeprotokollSymcon extends MeldezentraleBase
         if (preg_match('/script|php|ablaufplan|flow/i', $senderText)) {
             $topic = 'SCRIPT';
         }
+        // Objekt-ID aus dem Text holen, z. B. Skriptpfad ".../12345.ips.php" oder "#12345"
+        if ($oid == 0 && preg_match('/(?:\/|\\\\|#|ID\s?)(\d{5})(?:\.ips\.php|\b)/', $text, $m) && IPS_ObjectExists((int) $m[1])) {
+            $oid = (int) $m[1];
+            if (IPS_ScriptExists($oid)) {
+                $topic = 'SCRIPT';
+            }
+            if ($source == '' || preg_match('/^(php|scriptengine)$/i', $source)) {
+                $source = $this->ObjectLabel($oid);
+            }
+        }
         if ($source == '') {
             $source = 'IP-Symcon';
         }
-        $this->AddEntry($sev, $topic, $source, $text, '', 'event', $ts);
+        $this->AddEntry($sev, $topic, $source, $text, '', 'event', $ts, $oid);
     }
 
     private function HandleInstanceStatus(int $id, int $status): void
@@ -201,7 +213,7 @@ class MeldeprotokollSymcon extends MeldezentraleBase
         }
         $key = 'INST:' . $id;
         if ($status >= 200) {
-            $this->SetActive($key, 'ERROR', 'REACH', $this->ObjectLabel($id), 'Instanz im Fehlerzustand (Status ' . $status . ')');
+            $this->SetActive($key, 'ERROR', 'REACH', $this->ObjectLabel($id), 'Instanz im Fehlerzustand (Status ' . $status . ')', null, $id);
         } else {
             $this->ClearActive($key, $status == 102 ? 'Instanz wieder aktiv' : '');
         }
@@ -278,7 +290,7 @@ class MeldeprotokollSymcon extends MeldezentraleBase
         $key = 'BAT:' . $vid;
         if ($low) {
             $text = is_bool($value) ? 'Batterie schwach' : 'Batterie schwach (' . GetValueFormatted($vid) . ')';
-            $this->SetActive($key, 'WARNING', 'BATTERY', $source, $text);
+            $this->SetActive($key, 'WARNING', 'BATTERY', $source, $text, null, ($parent > 0 && IPS_InstanceExists($parent)) ? $parent : $vid);
         } else {
             $this->ClearActive($key, 'Batterie wieder in Ordnung');
         }
