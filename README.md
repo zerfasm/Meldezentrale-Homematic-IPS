@@ -52,9 +52,9 @@ Die Log-Level der CCU werden so übernommen: Fatal und Error als *Fehler*, Warni
 2. In der RaspberryMatic-WebUI die Weiterleitung des Systemprotokolls (Remote-Syslog) an die IP des Symcon-Servers und Port `1514` einschalten. Bei RaspberryMatic findest du das unter *Einstellungen → Systemsteuerung*. Der genaue Menüname kann je nach Version abweichen.
 3. Optional in der Instanz „Nur von dieser IP annehmen“ auf die CCU-IP setzen.
 
-## Statusvariablen
+## Variablen der Instanz
 
-`Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen`, `Letzte Meldung` und `Meldungsliste` (HTML-Tabelle aller Meldungen, neueste zuerst, mit Datum, Uhrzeit und Objekt-ID; Anzahl unter *Speicherung* einstellbar). Diese Variablen kannst du archivieren und in Ablaufplänen nutzen, z. B. „wenn Batterie schwach > 0, dann …“.
+`Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und ganz unten die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
 
 ## Befehle für Skripte
 

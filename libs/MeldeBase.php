@@ -102,8 +102,20 @@ abstract class MeldezentraleBase extends IPSModule
         $this->RegisterVariableInteger('ActiveBattery', 'Batterie schwach', 'Meldezentrale.Anzahl', 12);
         $this->RegisterVariableInteger('ActiveReach', 'Nicht erreichbar', 'Meldezentrale.Anzahl', 13);
         $this->RegisterVariableInteger('Unacked', 'Unquittierte Meldungen', 'Meldezentrale.Anzahl', 14);
-        $this->RegisterVariableString('LastMessage', 'Letzte Meldung', '', 15);
-        $this->RegisterVariableString('MessageList', 'Meldungsliste', '~HTMLBox', 16);
+        // "Letzte Meldung" gibt es nicht mehr, stattdessen die Meldungsliste ganz unten
+        $this->UnregisterVariable('LastMessage');
+
+        // Bedien-Buttons fuer die Variablenansicht
+        if (!IPS_VariableProfileExists('Meldezentrale.Aktion')) {
+            IPS_CreateVariableProfile('Meldezentrale.Aktion', 1);
+            IPS_SetVariableProfileAssociation('Meldezentrale.Aktion', 1, 'Alle quittieren', 'Ok', 0x34A853);
+            IPS_SetVariableProfileAssociation('Meldezentrale.Aktion', 2, 'Protokoll löschen', 'Cross', 0xE53935);
+        }
+        $this->RegisterVariableInteger('Action', 'Meldungen', 'Meldezentrale.Aktion', 19);
+        $this->EnableAction('Action');
+        $this->RegisterVariableString('MessageList', 'Meldungsliste', '~HTMLBox', 20);
+
+        $this->RegisterWebHook();
 
         $this->WithStore(function (array &$store) {
             $this->Prune($store);
@@ -132,6 +144,13 @@ abstract class MeldezentraleBase extends IPSModule
                 break;
             case 'Clear':
                 $this->ClearLog();
+                break;
+            case 'Action':
+                if ((int) $Value == 1) {
+                    $this->AcknowledgeAll();
+                } elseif ((int) $Value == 2) {
+                    $this->ClearLog();
+                }
                 break;
             case 'Refresh':
                 $this->RefreshOutputs();
@@ -548,12 +567,61 @@ abstract class MeldezentraleBase extends IPSModule
         $this->SetIfChanged('ActiveBattery', $bat);
         $this->SetIfChanged('ActiveReach', $reach);
         $this->SetIfChanged('Unacked', $unacked);
-        $last = end($store['entries']);
-        if ($last) {
-            $this->SetIfChanged('LastMessage', date('d.m.Y H:i', $last['ts']) . ' ' . self::SEVERITIES[$last['sev']] . ': ' . $last['source'] . ' – ' . $last['text']);
-        }
         $this->SetIfChanged('MessageList', $this->BuildHtmlList($store));
         $this->UpdateVisualizationValue(json_encode($this->BuildVisuPayload($store)));
+    }
+
+    // ---------------------------------------------------------------------
+    // WebHook fuer die Buttons in der Meldungsliste
+    // ---------------------------------------------------------------------
+
+    protected function HookPath(): string
+    {
+        return '/hook/meldezentrale' . $this->InstanceID;
+    }
+
+    private function RegisterWebHook(): void
+    {
+        $ids = IPS_GetInstanceListByModuleID('{015A6EB8-D6E5-4B93-B496-0D3F77AE9FE1}');
+        if (count($ids) == 0) {
+            return;
+        }
+        $hooks = json_decode(IPS_GetProperty($ids[0], 'Hooks'), true) ?: [];
+        foreach ($hooks as $h) {
+            if ($h['Hook'] == $this->HookPath()) {
+                if ($h['TargetID'] == $this->InstanceID) {
+                    return;
+                }
+            }
+        }
+        $hooks = array_values(array_filter($hooks, function ($h) {
+            return $h['Hook'] != $this->HookPath();
+        }));
+        $hooks[] = ['Hook' => $this->HookPath(), 'TargetID' => $this->InstanceID];
+        IPS_SetProperty($ids[0], 'Hooks', json_encode($hooks));
+        IPS_ApplyChanges($ids[0]);
+    }
+
+    protected function ProcessHookData()
+    {
+        $action = $_GET['a'] ?? '';
+        $id = (int) ($_GET['id'] ?? 0);
+        switch ($action) {
+            case 'ack':
+                $this->Acknowledge($id);
+                break;
+            case 'del':
+                $this->DeleteEntry($id);
+                break;
+            case 'ackall':
+                $this->AcknowledgeAll();
+                break;
+            default:
+                http_response_code(400);
+                echo 'unbekannte Aktion';
+                return;
+        }
+        echo 'OK';
     }
 
     /** Alle Meldungen als HTML-Tabelle, neueste zuerst (fuer Variable "Meldungsliste") */
@@ -561,25 +629,36 @@ abstract class MeldezentraleBase extends IPSModule
     {
         $colors = ['ERROR' => '#e53935', 'WARNING' => '#f2b705', 'NOTIFY' => '#f08c2b', 'SUCCESS' => '#34a853', 'CUSTOM' => '#00a896'];
         $limit = max(1, $this->ReadPropertyInteger('ListEntries'));
+        $hook = $this->HookPath();
+        $btn = 'display:inline-block;padding:2px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.5);color:inherit;text-decoration:none;font-size:.9em';
         $rows = '';
+        // neueste zuerst
         foreach (array_reverse(array_slice($store['entries'], -$limit)) as $e) {
             $c = $colors[$e['sev']];
             $state = $e['state'] == 'active' ? ' <b>(aktiv)</b>' : '';
             $count = $e['count'] > 1 ? ' <b>' . $e['count'] . '×</b>' : '';
             $oid = !empty($e['oid']) ? $e['oid'] : '';
+            $act = (!$e['ack'] ? '<a href="' . $hook . '?a=ack&id=' . $e['id'] . '" onclick="return mz(this)" style="' . $btn . '">OK</a> ' : '')
+                . '<a href="' . $hook . '?a=del&id=' . $e['id'] . '" onclick="return mz(this,1)" style="' . $btn . '">Löschen</a>';
             $rows .= '<tr style="border-left:4px solid ' . $c . '">'
                 . '<td style="white-space:nowrap">' . date('d.m.Y H:i:s', $e['ts']) . '</td>'
                 . '<td style="color:' . $c . ';font-weight:bold">' . self::SEVERITIES[$e['sev']] . '</td>'
                 . '<td>' . self::TOPICS[$e['topic']] . '</td>'
                 . '<td>' . $oid . '</td>'
                 . '<td>' . htmlspecialchars($e['source']) . '</td>'
-                . '<td>' . htmlspecialchars($e['text']) . $count . $state . '</td></tr>';
+                . '<td>' . htmlspecialchars($e['text']) . $count . $state . '</td>'
+                . '<td style="white-space:nowrap">' . $act . '</td></tr>';
         }
         if ($rows == '') {
-            $rows = '<tr><td colspan="6" style="opacity:.6">Keine Meldungen</td></tr>';
+            $rows = '<tr><td colspan="7" style="opacity:.6">Keine Meldungen</td></tr>';
         }
-        return '<table style="width:100%;border-collapse:collapse;font-size:.9em">'
-            . '<tr style="text-align:left;opacity:.7"><th>Datum / Uhrzeit</th><th>Schweregrad</th><th>Thema</th><th>ID</th><th>Quelle</th><th>Meldung</th></tr>'
+        // Buttons: erster Tap beim Loeschen fragt nach, Aktion laeuft per WebHook im Hintergrund
+        $script = '<script>function mz(a,c){if(c&&!a.dataset.s){a.dataset.s=1;a.textContent="Sicher?";a.style.background="#e53935";a.style.color="#fff";'
+            . 'setTimeout(function(){delete a.dataset.s;a.textContent="Löschen";a.style.background="";a.style.color="";},3000);return false;}'
+            . 'fetch(a.href,{credentials:"include"}).then(function(){var r=a.closest("tr");if(r){r.style.opacity=.4;}});return false;}</script>';
+        $all = '<div style="margin-bottom:6px"><a href="' . $hook . '?a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a></div>';
+        return $script . $all . '<table style="width:100%;border-collapse:collapse;font-size:.9em">'
+            . '<tr style="text-align:left;opacity:.7"><th>Datum / Uhrzeit</th><th>Schweregrad</th><th>Thema</th><th>ID</th><th>Quelle</th><th>Meldung</th><th></th></tr>'
             . str_replace('<td>', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25)">', str_replace('<td style="', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25);', $rows))
             . '</table>';
     }
