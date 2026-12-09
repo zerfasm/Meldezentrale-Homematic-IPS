@@ -941,7 +941,7 @@ class Batteriemonitor extends IPSModule
                 . $td . $life . '</td>'
                 . $td . $fc . '</td>'
                 . $td . '<a href="' . $hook . '?a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> '
-                . '<a href="#" onclick="return mzbHist(\'' . htmlspecialchars($r['serial'], ENT_QUOTES) . '\')" style="' . self::CSS_BTN . '">Historie (' . ($histCount[$r['serial']] ?? 0) . ')</a> '
+                . '<a href="#" onclick="return mzbHist' . $this->InstanceID . '(\'' . htmlspecialchars($r['serial'], ENT_QUOTES) . '\')" style="' . self::CSS_BTN . '">Historie (' . ($histCount[$r['serial']] ?? 0) . ')</a> '
                 . '<a href="' . $hook . '?a=exclude&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Ausblenden\')" style="' . self::CSS_BTN . '" title="Gerät aus der Batterieliste entfernen">Ausblenden</a></td>'
                 . '</tr>';
         }
@@ -949,7 +949,8 @@ class Batteriemonitor extends IPSModule
             $html = '<tr><td colspan="12" style="' . self::CSS_TD . ';opacity:.6">Keine batteriebetriebenen Homematic-Geräte gefunden</td></tr>';
         }
         $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th></th></tr>';
-        return $this->Script() . $this->PopupScript($byDevice, $names) . $sum . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>';
+        return $this->Script() . $this->PopupScript($byDevice, $names)
+            . '<div id="mzbListView' . $this->InstanceID . '">' . $sum . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table></div>';
     }
 
     private function FmtV($v): string
@@ -957,24 +958,27 @@ class Batteriemonitor extends IPSModule
         return $v === null ? '?' : number_format((float) $v, 2, ',', '') . ' V';
     }
 
-    /** Popup mit der Wechsel-Historie eines Geraets (innerhalb der HTML-Box) */
+    /** Historie eines Geraets: ersetzt die Liste an Ort und Stelle (kein Overlay, robust in jeder Visu) */
     private function PopupScript(array $byDevice, array $names): string
     {
+        $i = $this->InstanceID;
         $data = json_encode(['h' => $byDevice, 'n' => $names], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-        return '<div id="mzbPop" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99;align-items:flex-start;justify-content:center;overflow:auto">'
-            . '<div style="background:var(--card-color,#fff);color:var(--content-color,#222);margin:16px;padding:14px 16px;border-radius:10px;max-width:900px;width:100%;box-shadow:0 4px 16px rgba(0,0,0,.3)">'
-            . '<div style="display:flex;align-items:center;margin-bottom:8px"><b id="mzbPopT" style="flex:1"></b>'
-            . '<a href="#" onclick="document.getElementById(\'mzbPop\').style.display=\'none\';return false;" style="' . self::CSS_BTN . '">Schließen</a></div>'
-            . '<div id="mzbPopB"></div></div></div>'
-            . '<script>var MZB=' . $data . ';'
+        return '<div id="mzbHistView' . $i . '" style="display:none">'
+            . '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">'
+            . '<a href="#" onclick="return mzbBack' . $i . '()" style="' . self::CSS_BTN . '">← Zurück zur Batterieliste</a>'
+            . '<b id="mzbHistT' . $i . '"></b></div>'
+            . '<div id="mzbHistB' . $i . '"></div></div>'
+            . '<script>var MZB' . $i . '=' . $data . ';'
             . 'function mzbE(s){var d=document.createElement("div");d.textContent=s;return d.innerHTML;}'
-            . 'function mzbHist(sn){var l=MZB.h[sn]||[];var td=\'<td style="' . self::CSS_TD . '">\';'
+            . 'function mzbBack' . $i . '(){document.getElementById("mzbHistView' . $i . '").style.display="none";document.getElementById("mzbListView' . $i . '").style.display="block";return false;}'
+            . 'function mzbHist' . $i . '(sn){var l=MZB' . $i . '.h[sn]||[];var td=\'<td style="' . self::CSS_TD . '">\';'
             . 'var h=\'<table style="width:100%;border-collapse:collapse;font-size:.9em"><tr style="text-align:left;opacity:.7"><th>Datum</th><th>Spannung vorher → nachher</th><th>Gehalten</th><th>Erkannt durch</th></tr>\';'
-            . 'for(var i=0;i<l.length;i++){h+="<tr>"+td+mzbE(l[i].d)+"</td>"+td+mzbE(l[i].v)+"</td>"+td+mzbE(l[i].l)+"</td>"+td+mzbE(l[i].s)+"</td></tr>";}'
+            . 'for(var k=0;k<l.length;k++){h+="<tr>"+td+mzbE(l[k].d)+"</td>"+td+mzbE(l[k].v)+"</td>"+td+mzbE(l[k].l)+"</td>"+td+mzbE(l[k].s)+"</td></tr>";}'
             . 'if(!l.length){h+="<tr>"+td+"Noch keine Batteriewechsel erfasst</td></tr>";}'
-            . 'document.getElementById("mzbPopT").textContent="Wechsel-Historie: "+(MZB.n[sn]||sn);'
-            . 'document.getElementById("mzbPopB").innerHTML=h+"</table>";'
-            . 'document.getElementById("mzbPop").style.display="flex";return false;}</script>';
+            . 'document.getElementById("mzbHistT' . $i . '").textContent="Wechsel-Historie: "+(MZB' . $i . '.n[sn]||sn);'
+            . 'document.getElementById("mzbHistB' . $i . '").innerHTML=h+"</table>";'
+            . 'document.getElementById("mzbListView' . $i . '").style.display="none";'
+            . 'document.getElementById("mzbHistView' . $i . '").style.display="block";return false;}</script>';
     }
 
     private function HtmlHistory(): string
