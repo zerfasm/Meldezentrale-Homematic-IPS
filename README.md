@@ -67,6 +67,8 @@ Dritte Instanz **Batteriemonitor** (Präfix `MZB_`). Sie legt im Ordner Servicem
 - **Batterieliste:** alle batteriebetriebenen Homematic-Geräte (BidCos und HmIP), die schwächsten oben. Je Gerät stehen dort Zustand, ID, Seriennummer, Typ, Batterie, Spannung, Trend, letzter Wechsel, wie lange die Batterie gehalten hat (zuletzt und im Durchschnitt), geschätzte Restlaufzeit und der Button *Gewechselt*.
 - **Batteriewechsel-Historie:** jeder Wechsel mit Datum, Spannung vorher und nachher, wie lange die alte Batterie gehalten hat (mit Zeitraum) und wodurch der Wechsel erkannt wurde. Mit `Historie: Gerät` und `Historie: Zeitraum` filterst du die Liste.
 
+Außerdem gibt es die Variable **Batteriestatistik**. Sie zeigt den aktuellen Zustand, eine Einkaufsliste für die nächsten 3 Monate, den Bestand je Batterietyp mit dem Verbrauch der letzten 12 Monate, die Wechsel pro Monat und Jahr, die Ø Haltedauer je Gerätetyp und die 3 Geräte mit der kürzesten Laufzeit.
+
 Spannung: HmIP über `OPERATING_VOLTAGE`, BidCos-Thermostate über `BATTERY_STATE`. Andere BidCos-Geräte liefern nur `LOWBAT`.
 Wechsel werden so erkannt: Spannungssprung (Standard 0,3 V), LOWBAT von schwach auf OK oder Button.
 Prognose: aus dem Spannungstrend seit dem letzten Wechsel (das Archiv wird automatisch eingeschaltet) und der bisherigen Laufzeit des Geräts. Die Prognose ist eine grobe Schätzung.

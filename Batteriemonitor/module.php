@@ -59,6 +59,7 @@ class Batteriemonitor extends IPSModule
         $this->RegisterAttributeString('Prefilled', '[]');
         $this->RegisterAttributeInteger('ListVariableID', 0);
         $this->RegisterAttributeInteger('HistoryVariableID', 0);
+        $this->RegisterAttributeInteger('StatsVariableID', 0);
 
         $this->RegisterTimer('Refresh', 0, 'MZB_Refresh($_IPS[\'TARGET\']);');
     }
@@ -736,7 +737,9 @@ class Batteriemonitor extends IPSModule
                 'lastLife' => $last && $last['days'] !== null ? (int) $last['days'] : null,
                 'avgLife'  => count($lives) > 0 ? (int) round(array_sum($lives) / count($lives)) : null,
                 'nLives'   => count($lives),
-                'forecast' => $this->Forecast($low, $v, $cells, $trend, $last, $lives)
+                'forecast' => $this->Forecast($low, $v, $cells, $trend, $last, $lives, $fcDays),
+                'fcDays'   => $fcDays,
+                'avgDays'  => count($lives) > 0 ? array_sum($lives) / count($lives) : null
             ];
         }
         $order = ['low' => 0, 'watch' => 1, 'ok' => 2];
@@ -795,9 +798,11 @@ class Batteriemonitor extends IPSModule
     }
 
     /** Grobe Restlaufzeit als Text */
-    private function Forecast(bool $low, ?float $v, int $cells, ?array $trend, ?array $last, array $lives): string
+    private function Forecast(bool $low, ?float $v, int $cells, ?array $trend, ?array $last, array $lives, ?float &$days = null): string
     {
+        $days = null;
         if ($low) {
+            $days = 0;
             return 'jetzt wechseln';
         }
         $estimates = [];
@@ -818,6 +823,7 @@ class Batteriemonitor extends IPSModule
         }
         $lo = min($estimates);
         $hi = max($estimates);
+        $days = ($lo + $hi) / 2;
         if (count($estimates) == 1) {
             $lo *= 0.75;
             $hi *= 1.25;
@@ -849,6 +855,7 @@ class Batteriemonitor extends IPSModule
         $this->SetValue('CountOK', $count['ok']);
         $this->WriteList('ListVariableID', 'BatteryList', $this->HtmlBatteryList($rows, $count));
         $this->WriteList('HistoryVariableID', 'BatteryHistory', $this->HtmlHistory());
+        $this->WriteList('StatsVariableID', 'BatteryStats', $this->HtmlStatistics($rows, $count));
     }
 
     private function WriteList(string $attr, string $ident, string $html): void
@@ -951,6 +958,177 @@ class Batteriemonitor extends IPSModule
         $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th></th></tr>';
         return $this->Script() . $this->PopupScript($byDevice, $names)
             . '<div id="mzbListView' . $this->InstanceID . '">' . $sum . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table></div>';
+    }
+
+    /** "2× AA" -> [2, 'AA'], sonst null (fest verbaut, unbekannt) */
+    private function ParseBattery(string $b): ?array
+    {
+        if (preg_match('/^(\d+)\s*×\s*(.+)$/u', trim($b), $m)) {
+            return [(int) $m[1], trim($m[2])];
+        }
+        return null;
+    }
+
+    /** Batteriestatistik: Einkaufsliste, Bestand, Wechsel, Haltedauer, Zustand */
+    private function HtmlStatistics(array $rows, array $count): string
+    {
+        $card = 'margin-bottom:14px;padding:10px 12px;border-radius:10px;background:rgba(128,128,128,.08)';
+        $h = 'font-weight:600;margin-bottom:6px';
+        $td = '<td style="' . self::CSS_TD . '">';
+        $muted = '<span style="opacity:.55">';
+        $out = '';
+
+        // 5) Zustand jetzt
+        $out .= '<div style="display:flex;gap:8px;margin-bottom:14px">';
+        foreach ([['#e53935', $count['low'], 'schwach'], ['#f2b705', $count['watch'], 'beobachten'], ['#34a853', $count['ok'], 'OK'], ['#00a896', count($rows), 'Geräte gesamt']] as [$c, $n, $l]) {
+            $out .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $c . '22"><b style="display:block;font-size:1.4em;color:' . $c . '">' . $n . '</b>' . $l . '</div>';
+        }
+        $out .= '</div>';
+
+        // 1) Einkaufsliste naechste 3 Monate
+        $shop = [];
+        $shopDevices = [];
+        $unknown = 0;
+        foreach ($rows as $r) {
+            $due = $r['state'] == 'low' || ($r['fcDays'] !== null && $r['fcDays'] <= 90);
+            if (!$due) {
+                continue;
+            }
+            $pb = $this->ParseBattery($r['battery']);
+            if ($pb === null) {
+                if ($r['battery'] != 'fest verbaut') {
+                    $unknown++;
+                }
+                continue;
+            }
+            $shop[$pb[1]] = ($shop[$pb[1]] ?? 0) + $pb[0];
+            $shopDevices[] = htmlspecialchars($r['label']) . ' (' . htmlspecialchars($r['battery']) . ', ' . htmlspecialchars($r['forecast']) . ')';
+        }
+        arsort($shop);
+        $out .= '<div style="' . $card . '"><div style="' . $h . '">🛒 Einkaufsliste für die nächsten 3 Monate</div>';
+        if (count($shop) == 0) {
+            $out .= $muted . 'Nichts fällig.</span>';
+        } else {
+            $parts = [];
+            foreach ($shop as $t => $n) {
+                $parts[] = '<b style="font-size:1.15em">' . $n . '× ' . htmlspecialchars($t) . '</b>';
+            }
+            $out .= implode(' &nbsp;·&nbsp; ', $parts) . '<div style="margin-top:6px;font-size:.85em;opacity:.75">Für: ' . implode(', ', $shopDevices) . '</div>';
+        }
+        if ($unknown > 0) {
+            $out .= '<div style="font-size:.85em;opacity:.75;margin-top:4px">' . $unknown . ' fällige(s) Gerät(e) ohne Batterietyp nicht mitgezählt.</div>';
+        }
+        $out .= '</div>';
+
+        // 2) Bestand
+        $stock = [];
+        foreach ($rows as $r) {
+            $pb = $this->ParseBattery($r['battery']);
+            $key = $pb ? $pb[1] : ($r['battery'] != '' ? $r['battery'] : 'unbekannt');
+            $stock[$key]['dev'] = ($stock[$key]['dev'] ?? 0) + 1;
+            $stock[$key]['bat'] = ($stock[$key]['bat'] ?? 0) + ($pb ? $pb[0] : 0);
+        }
+        uasort($stock, function ($a, $b) {
+            return $b['bat'] <=> $a['bat'];
+        });
+
+        // 3) Wechsel und Verbrauch
+        $hist = $this->LoadStore()['history'];
+        $devices = $this->Devices();
+        $perMonth = [];
+        $perYear = [];
+        $use12 = [];
+        foreach ($hist as &$hh) {
+            // fehlenden Batterietyp im Eintrag mit dem heutigen Typ des Geraets ergaenzen
+            if (($hh['battery'] ?? '') == '' && isset($devices[$hh['serial']])) {
+                $hh['battery'] = $this->BatteryFor($hh['serial'], $devices[$hh['serial']]['type']);
+            }
+        }
+        unset($hh);
+        foreach ($hist as $hh) {
+            $perMonth[date('Y-m', $hh['ts'])] = ($perMonth[date('Y-m', $hh['ts'])] ?? 0) + 1;
+            $perYear[date('Y', $hh['ts'])] = ($perYear[date('Y', $hh['ts'])] ?? 0) + 1;
+            if ($hh['ts'] >= strtotime('-12 months')) {
+                $pb = $this->ParseBattery((string) $hh['battery']);
+                if ($pb) {
+                    $use12[$pb[1]] = ($use12[$pb[1]] ?? 0) + $pb[0];
+                }
+            }
+        }
+        $out .= '<div style="display:flex;gap:14px;flex-wrap:wrap">';
+        $out .= '<div style="flex:1;min-width:260px;' . $card . '"><div style="' . $h . '">🔋 Bestand</div><table style="width:100%;border-collapse:collapse;font-size:.9em"><tr style="text-align:left;opacity:.7"><th>Typ</th><th>Geräte</th><th>Batterien</th><th>Verbrauch 12 Mon.</th></tr>';
+        foreach ($stock as $t => $x) {
+            $out .= '<tr>' . $td . htmlspecialchars($t) . '</td>' . $td . $x['dev'] . '</td>' . $td . ($x['bat'] ?: '–') . '</td>' . $td . ($use12[$t] ?? 0) . '</td></tr>';
+        }
+        $out .= '</table></div>';
+
+        // Wechsel pro Monat (letzte 12) als Balken
+        $max = max(1, max(array_values($perMonth) ?: [0]));
+        $bars = '';
+        for ($i = 11; $i >= 0; $i--) {
+            $k = date('Y-m', strtotime('first day of -' . $i . ' months'));
+            $n = $perMonth[$k] ?? 0;
+            $bars .= '<div style="flex:1;text-align:center;font-size:.75em"><div style="height:60px;display:flex;align-items:flex-end;justify-content:center">'
+                . '<div style="width:70%;height:' . max(2, (int) round($n / $max * 60)) . 'px;background:' . ($n ? '#00a896' : 'rgba(128,128,128,.3)') . ';border-radius:3px 3px 0 0" title="' . $n . '"></div></div>'
+                . ($n ? '<b>' . $n . '</b>' : '&nbsp;') . '<br>' . date('m/y', strtotime($k . '-01')) . '</div>';
+        }
+        krsort($perYear);
+        $years = [];
+        foreach ($perYear as $y => $n) {
+            $years[] = $y . ': <b>' . $n . '</b>';
+        }
+        $out .= '<div style="flex:1;min-width:320px;' . $card . '"><div style="' . $h . '">🔄 Wechsel pro Monat (letzte 12 Monate)</div><div style="display:flex;gap:2px">' . $bars . '</div>'
+            . '<div style="margin-top:6px;font-size:.9em">Pro Jahr: ' . (count($years) ? implode(' &nbsp;·&nbsp; ', $years) : $muted . 'noch keine Wechsel</span>') . '</div></div>';
+        $out .= '</div>';
+
+        // 4) Haltedauer je Geraetetyp und kuerzeste Laufzeiten
+        $byType = [];
+        $perDevice = [];
+        foreach ($hist as $hh) {
+            if ($hh['days'] === null || $hh['days'] <= 7) {
+                continue;
+            }
+            $type = $devices[$hh['serial']]['type'] ?? '';
+            $type = $type != '' ? $type : ('(' . ($hh['battery'] ?: 'unbekannt') . ')');
+            $byType[$type][] = $hh['days'];
+            $perDevice[$hh['serial']]['days'][] = $hh['days'];
+            $perDevice[$hh['serial']]['label'] = $hh['label'];
+        }
+        $out .= '<div style="display:flex;gap:14px;flex-wrap:wrap">';
+        $out .= '<div style="flex:1;min-width:260px;' . $card . '"><div style="' . $h . '">⏱ Ø Haltedauer je Gerätetyp</div>';
+        if (count($byType) == 0) {
+            $out .= $muted . 'Noch keine Daten. Kommt ab dem zweiten erfassten Wechsel eines Geräts.</span>';
+        } else {
+            $avgs = [];
+            foreach ($byType as $t => $l) {
+                $avgs[$t] = [array_sum($l) / count($l), count($l)];
+            }
+            uasort($avgs, function ($a, $b) {
+                return $a[0] <=> $b[0];
+            });
+            $out .= '<table style="width:100%;border-collapse:collapse;font-size:.9em"><tr style="text-align:left;opacity:.7"><th>Gerätetyp</th><th>Ø gehalten</th><th>Werte</th></tr>';
+            foreach ($avgs as $t => [$a, $n]) {
+                $out .= '<tr>' . $td . htmlspecialchars($t) . '</td>' . $td . $this->Duration((int) round($a)) . '</td>' . $td . $n . '</td></tr>';
+            }
+            $out .= '</table>';
+        }
+        $out .= '</div>';
+        $out .= '<div style="flex:1;min-width:260px;' . $card . '"><div style="' . $h . '">⚠ Kürzeste Laufzeiten (Top 3)</div>';
+        if (count($perDevice) == 0) {
+            $out .= $muted . 'Noch keine Daten.</span>';
+        } else {
+            uasort($perDevice, function ($a, $b) {
+                return array_sum($a['days']) / count($a['days']) <=> array_sum($b['days']) / count($b['days']);
+            });
+            $out .= '<table style="width:100%;border-collapse:collapse;font-size:.9em"><tr style="text-align:left;opacity:.7"><th>Gerät</th><th>Seriennr.</th><th>Ø gehalten</th></tr>';
+            foreach (array_slice($perDevice, 0, 3, true) as $sn => $x) {
+                $out .= '<tr>' . $td . htmlspecialchars($x['label']) . '</td><td style="' . self::CSS_TD . ';font-family:monospace">' . htmlspecialchars((string) $sn) . '</td>' . $td . $this->Duration((int) round(array_sum($x['days']) / count($x['days']))) . '</td></tr>';
+            }
+            $out .= '</table>';
+        }
+        $out .= '</div></div>';
+        $out .= '<div style="font-size:.8em;opacity:.6">Stand: ' . date('d.m.Y H:i') . ' · Prognosen sind grobe Schätzungen.</div>';
+        return $out;
     }
 
     private function FmtV($v): string
@@ -1102,6 +1280,8 @@ class Batteriemonitor extends IPSModule
         if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
             $this->RegisterVariableString('BatteryList', 'Batterieliste', '~HTMLBox', 30);
             $this->RegisterVariableString('BatteryHistory', 'Batteriewechsel-Historie', '~HTMLBox', 31);
+            $this->RegisterVariableString('BatteryStats', 'Batteriestatistik', '~HTMLBox', 32);
+            $this->WriteAttributeInteger('StatsVariableID', 0);
             $this->WriteAttributeInteger('ListVariableID', 0);
             $this->WriteAttributeInteger('HistoryVariableID', 0);
             return;
@@ -1110,7 +1290,7 @@ class Batteriemonitor extends IPSModule
         if (IPS_GetParent($this->InstanceID) != $cat) {
             IPS_SetParent($this->InstanceID, $cat);
         }
-        foreach ([['ListVariableID', 'Batterieliste', 110], ['HistoryVariableID', 'Batteriewechsel-Historie', 111]] as [$attr, $name, $pos]) {
+        foreach ([['ListVariableID', 'Batterieliste', 110], ['HistoryVariableID', 'Batteriewechsel-Historie', 111], ['StatsVariableID', 'Batteriestatistik', 112]] as [$attr, $name, $pos]) {
             $ident = $attr . $this->InstanceID;
             $vid = @IPS_GetObjectIDByIdent($ident, $cat);
             if (!$vid) {
@@ -1126,6 +1306,7 @@ class Batteriemonitor extends IPSModule
         }
         $this->UnregisterVariable('BatteryList');
         $this->UnregisterVariable('BatteryHistory');
+        $this->UnregisterVariable('BatteryStats');
     }
 
     private function HookPath(): string
