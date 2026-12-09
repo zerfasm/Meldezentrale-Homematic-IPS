@@ -80,6 +80,15 @@ class MeldeprotokollCCU extends MeldezentraleBase
 
         $this->RegisterAttributeString('WatchedVariables', '[]');
         $this->RegisterTimer('Poll', 0, 'MZC_UpdateServiceMessages($_IPS[\'TARGET\']);');
+
+        // Firmware-Updates
+        $this->RegisterPropertyBoolean('FirmwareCheck', true);
+        $this->RegisterPropertyInteger('FirmwareInterval', 6);
+        $this->RegisterPropertyBoolean('FirmwareCCU', true);
+        $this->RegisterPropertyBoolean('FirmwareShowCurrent', true);
+        $this->RegisterAttributeString('Firmware', '{"devices":{},"ccu":{}}');
+        $this->RegisterAttributeInteger('FirmwareVariableID', 0);
+        $this->RegisterTimer('Firmware', 0, 'MZC_CheckFirmware($_IPS[\'TARGET\']);');
     }
 
     public function ApplyChanges()
@@ -119,6 +128,16 @@ class MeldeprotokollCCU extends MeldezentraleBase
             ],
             [
                 'type'    => 'ExpansionPanel',
+                'caption' => 'Firmware-Updates',
+                'items'   => [
+                    ['type' => 'CheckBox', 'name' => 'FirmwareCheck', 'caption' => 'Firmware der Geräte prüfen (Liste "Firmware-Updates" im Ordner Servicemeldungen)'],
+                    ['type' => 'NumberSpinner', 'name' => 'FirmwareInterval', 'caption' => 'Prüfen alle', 'suffix' => 'Stunden', 'minimum' => 1],
+                    ['type' => 'CheckBox', 'name' => 'FirmwareCCU', 'caption' => 'Auch OpenCCU / RaspberryMatic auf neue Version prüfen (einmal täglich, braucht Internet)'],
+                    ['type' => 'CheckBox', 'name' => 'FirmwareShowCurrent', 'caption' => 'Aktuelle Geräte in der Liste mit anzeigen']
+                ]
+            ],
+            [
+                'type'    => 'ExpansionPanel',
                 'caption' => 'Systemprotokoll (Syslog) der CCU',
                 'items'   => [
                     ['type' => 'Label', 'caption' => 'Optional: Als übergeordnete Instanz einen UDP-Socket anlegen (Bind-Port z. B. 1514). In der CCU die Weiterleitung des Systemprotokolls an die Symcon-IP und diesen Port einschalten.'],
@@ -139,7 +158,8 @@ class MeldeprotokollCCU extends MeldezentraleBase
         ];
         $actions = array_merge([
             ['type' => 'Button', 'caption' => 'Servicemeldungen jetzt abfragen', 'onClick' => 'MZC_UpdateServiceMessages($id);'],
-            ['type' => 'Button', 'caption' => 'Geräte neu einlesen', 'onClick' => 'MZC_Rescan($id);']
+            ['type' => 'Button', 'caption' => 'Geräte neu einlesen', 'onClick' => 'MZC_Rescan($id);'],
+            ['type' => 'Button', 'caption' => 'Firmware jetzt prüfen', 'onClick' => 'MZC_CheckFirmware($id);']
         ], $this->CommonFormActions());
 
         return json_encode([
@@ -160,6 +180,13 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $this->SetTimerInterval('Poll', $interval);
         if ($interval > 0) {
             $this->UpdateServiceMessages();
+        }
+        $fw = $this->ReadPropertyBoolean('FirmwareCheck');
+        $this->SetTimerInterval('Firmware', $fw ? max(1, $this->ReadPropertyInteger('FirmwareInterval')) * 3600 * 1000 : 0);
+        if ($fw) {
+            $this->CheckFirmware();
+        } else {
+            $this->RemoveFirmwareVariable();
         }
         $this->SetStatus(102);
     }
@@ -433,5 +460,327 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $this->DeviceLabel($serial);
         $map = json_decode($this->GetBuffer('Devices'), true);
         return (int) ($map[$serial]['id'] ?? 0);
+    }
+
+    // ---------------------------------------------------------------------
+    // Firmware-Updates
+    // ---------------------------------------------------------------------
+
+    private const FW_STATES = [
+        'download' => ['Update verfügbar – auf CCU herunterladen', '#e53935', 0],
+        'update'  => ['Update verfügbar – liegt auf der CCU', '#f08c2b', 1],
+        'ready'   => ['bereit zur Installation', '#f08c2b', 1],
+        'loading' => ['wird übertragen', '#00a896', 2],
+        'current' => ['aktuell', '#34a853', 3]
+    ];
+
+    /** Firmware aller Geraete und (optional) die OpenCCU-Version pruefen */
+    public function CheckFirmware()
+    {
+        if (!$this->ReadPropertyBoolean('FirmwareCheck')) {
+            return;
+        }
+        $data = json_decode($this->ReadAttributeString('Firmware'), true) ?: [];
+        $data += ['devices' => [], 'ccu' => []];
+        $now = time();
+        $read = false;
+        $devices = [];
+        // Liste der aktuellen Geraete-Firmware von eQ-3 (wie die WebUI der CCU), einmal taeglich
+        if (($data['eq3Checked'] ?? 0) < $now - 86400 + 600) {
+            $list = $this->FetchEq3FirmwareList((string) ($data['ccu']['installed'] ?? ''));
+            if ($list !== null) {
+                $data['eq3'] = $list;
+                $data['eq3Checked'] = $now;
+            }
+        }
+        $eq3 = $data['eq3'] ?? [];
+        foreach ($this->Sockets() as $sid) {
+            $host = (string) @IPS_GetProperty($sid, 'Host');
+            if ($host == '') {
+                continue;
+            }
+            foreach ([2010 => 'HmIP', 2001 => 'BidCos', 2000 => 'Wired'] as $port => $proto) {
+                $list = $this->RpcListDevices($host, $port);
+                if ($list === null) {
+                    continue;
+                }
+                $read = true;
+                foreach ($list as $d) {
+                    $addr = (string) ($d['ADDRESS'] ?? '');
+                    if ($addr == '' || strpos($addr, ':') !== false || ($d['TYPE'] ?? '') == '' || strpos($addr, 'BidCoS') === 0 || strpos($addr, 'HmIP-RCV') === 0) {
+                        continue;
+                    }
+                    $fw = (string) ($d['FIRMWARE'] ?? '');
+                    $avail = (string) ($d['AVAILABLE_FIRMWARE'] ?? '');
+                    if ($avail == '0.0.0' || $avail == '0.0') {
+                        $avail = '';
+                    }
+                    $us = (string) ($d['FIRMWARE_UPDATE_STATE'] ?? '');
+                    $updatable = !isset($d['UPDATABLE']) || $d['UPDATABLE'] === '1' || strtolower($d['UPDATABLE']) === 'true';
+                    // neueste Version laut eQ-3 (BidCos-Firmware hat nur Major.Minor)
+                    $latest = $updatable ? $this->Eq3Version($eq3, (string) $d['TYPE'], $fw) : '';
+                    $state = 'current';
+                    if (preg_match('/DELIVER_FIRMWARE_IMAGE|PERFORMING_UPDATE/', $us)) {
+                        $state = 'loading';
+                    } elseif (preg_match('/READY_FOR_UPDATE|DO_UPDATE_PENDING/', $us)) {
+                        $state = 'ready';
+                    } elseif ($latest != '' && $fw != '' && version_compare($latest, $fw, '>') && ($avail == '' || version_compare($latest, $avail, '>'))) {
+                        // neuere Firmware bei eQ-3, auf der CCU noch nicht vorhanden
+                        $state = 'download';
+                        $avail = $latest;
+                    } elseif ($avail != '' && $fw != '' && version_compare($avail, $fw, '>')) {
+                        $state = 'update';
+                    } elseif (strpos($us, 'NEW_FIRMWARE_AVAILABLE') !== false) {
+                        $state = 'update';
+                    }
+                    $old = $data['devices'][$addr] ?? null;
+                    $since = ($old && $old['state'] != 'current' && ($old['avail'] ?? '') == $avail) ? ($old['since'] ?? $now) : $now;
+                    $devices[$addr] = ['type' => (string) $d['TYPE'], 'proto' => $proto, 'fw' => $fw, 'avail' => $avail, 'state' => $state, 'since' => $state == 'current' ? 0 : $since];
+                    // neues Update einmal ins Protokoll
+                    if ($state != 'current' && (!$old || $old['state'] == 'current' || ($old['avail'] ?? '') != $avail)) {
+                        $this->AddEntry('NOTIFY', 'MAINTENANCE', $this->DeviceLabel($addr), 'Firmware-Update verfügbar: ' . $fw . ' → ' . ($avail ?: 'neu'), 'FW:' . $addr . ':' . $avail, 'event', null, $this->DeviceInstanceID($addr), $addr);
+                    }
+                }
+            }
+        }
+        if ($read) {
+            $data['devices'] = $devices;
+        }
+        if ($this->ReadPropertyBoolean('FirmwareCCU')) {
+            $data['ccu'] = $this->CheckCcuVersion($data['ccu']);
+        } else {
+            $data['ccu'] = [];
+        }
+        $data['checked'] = $now;
+        $this->WriteAttributeString('Firmware', json_encode($data));
+        $this->RenderFirmware($data);
+    }
+
+    /** Firmware-Stand als JSON */
+    public function GetFirmware()
+    {
+        return $this->ReadAttributeString('Firmware');
+    }
+
+    protected function ExtraHookAction(string $action): bool
+    {
+        if ($action == 'fwcheck') {
+            $this->CheckFirmware();
+            return true;
+        }
+        return false;
+    }
+
+    /** Aktuelle Geraete-Firmware laut eQ-3-Updateserver (gleiche Abfrage wie die WebUI der CCU): Typ (klein) => Version */
+    private function FetchEq3FirmwareList(string $ccuVersion): ?array
+    {
+        $url = '/firmware/api/firmware/search/DEVICE?product=HM-CCU3&version=' . urlencode($ccuVersion != '' ? $ccuVersion : '3.79.6');
+        $ctx = stream_context_create(['http' => ['method' => 'GET', 'header' => 'User-Agent: Meldezentrale-IPSymcon', 'timeout' => 20]]);
+        foreach (['https://update.homematic.com:8443', 'http://update.homematic.com'] as $server) {
+            $res = @file_get_contents($server . $url, false, $ctx);
+            // Antwort: homematic.com.setDeviceFirmwareVersions([{"type":"HM-CC-RT-DN","version":"1.5.0"}, ...])
+            if ($res !== false && preg_match('/\((\[.*\])\)/s', $res, $m)) {
+                $j = json_decode($m[1], true);
+                if (is_array($j)) {
+                    $list = [];
+                    foreach ($j as $e) {
+                        if (!empty($e['type']) && !empty($e['version'])) {
+                            $list[strtolower((string) $e['type'])] = (string) $e['version'];
+                        }
+                    }
+                    $this->SendDebug('Firmware', 'eQ-3-Liste: ' . count($list) . ' Gerätetypen', 0);
+                    return $list;
+                }
+            }
+        }
+        $this->SendDebug('Firmware', 'eQ-3-Updateserver nicht erreichbar', 0);
+        return null;
+    }
+
+    private function Eq3Version(array $eq3, string $type, string $fw): string
+    {
+        $t = strtolower($type);
+        // eQ-3 schreibt das letzte Leerzeichen im Typ als Unterstrich
+        $v = $eq3[$t] ?? $eq3[preg_replace('/ (?!.* )/', '_', $t)] ?? ($t == 'hmip-hap-b1' ? ($eq3['hmip-hap'] ?? '') : '');
+        if ($v != '' && count(explode('.', $fw)) == 2) {
+            $p = explode('.', $v);
+            $v = $p[0] . '.' . ($p[1] ?? '0');
+        }
+        return $v;
+    }
+
+    /** listDevices per XML-RPC; null = Schnittstelle nicht erreichbar */
+    private function RpcListDevices(string $host, int $port): ?array
+    {
+        $body = '<?xml version="1.0"?><methodCall><methodName>listDevices</methodName><params></params></methodCall>';
+        $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/xml', 'content' => $body, 'timeout' => 15]]);
+        $res = @file_get_contents('http://' . $host . ':' . $port . '/', false, $ctx);
+        if ($res === false || strpos($res, 'faultCode') !== false) {
+            return null;
+        }
+        $out = [];
+        preg_match_all('#<struct>(.*?)</struct>#s', $res, $structs);
+        foreach ($structs[1] as $st) {
+            $d = [];
+            preg_match_all('#<member>\s*<name>([^<]+)</name>\s*<value>\s*(?:<(?:string|i4|int|boolean)>)?([^<]*)#', $st, $m, PREG_SET_ORDER);
+            foreach ($m as $mm) {
+                $d[trim($mm[1])] = html_entity_decode(trim($mm[2]));
+            }
+            $out[] = $d;
+        }
+        return $out;
+    }
+
+    /** OpenCCU / RaspberryMatic: installierte Version (ReGa) und neueste Version (GitHub, einmal taeglich) */
+    private function CheckCcuVersion(array $ccu): array
+    {
+        $sockets = $this->Sockets();
+        $host = count($sockets) ? (string) @IPS_GetProperty($sockets[0], 'Host') : '';
+        if ($host != '') {
+            $script = 'string stdout; string stderr; system.Exec("cat /VERSION", &stdout, &stderr); WriteLine(stdout);';
+            $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/plain', 'content' => $script, 'timeout' => 10]]);
+            $res = @file_get_contents('http://' . $host . ':8181/tclrega.exe', false, $ctx);
+            if ($res !== false && preg_match('/VERSION=([0-9][0-9.]+)/', $res, $m)) {
+                $ccu['installed'] = $m[1];
+                if (preg_match('/PRODUCT=(\S+)/', $res, $p)) {
+                    $ccu['product'] = $p[1];
+                }
+            }
+        }
+        if (($ccu['latestChecked'] ?? 0) < time() - 86400 + 600) {
+            $ctx = stream_context_create(['http' => ['method' => 'GET', 'header' => "User-Agent: Meldezentrale-IPSymcon\r\nAccept: application/vnd.github+json", 'timeout' => 15]]);
+            $res = @file_get_contents('https://api.github.com/repos/OpenCCU/OpenCCU/releases/latest', false, $ctx);
+            $j = $res !== false ? json_decode($res, true) : null;
+            if (is_array($j) && !empty($j['tag_name'])) {
+                $ccu['latest'] = ltrim((string) $j['tag_name'], 'v');
+                $ccu['published'] = strtotime((string) ($j['published_at'] ?? '')) ?: 0;
+                $ccu['url'] = (string) ($j['html_url'] ?? 'https://github.com/OpenCCU/OpenCCU/releases');
+                $ccu['latestChecked'] = time();
+            }
+        }
+        $isNew = !empty($ccu['installed']) && !empty($ccu['latest']) && version_compare($ccu['latest'], $ccu['installed'], '>');
+        if ($isNew && ($ccu['notified'] ?? '') != $ccu['latest']) {
+            $this->AddEntry('NOTIFY', 'MAINTENANCE', 'OpenCCU', 'Neue OpenCCU-Version verfügbar: ' . $ccu['installed'] . ' → ' . $ccu['latest'], 'FW:CCU:' . $ccu['latest']);
+            $ccu['notified'] = $ccu['latest'];
+        }
+        return $ccu;
+    }
+
+    private function RenderFirmware(array $data): void
+    {
+        $vid = $this->FirmwareVariable();
+        $html = $this->FirmwareHtml($data);
+        if ($vid > 0 && GetValue($vid) !== $html) {
+            SetValueString($vid, $html);
+        }
+    }
+
+    private function FirmwareHtml(array $data): string
+    {
+        $css = 'padding:4px 6px;border-bottom:1px solid rgba(128,128,128,.25);vertical-align:middle';
+        $btn = 'display:inline-block;padding:2px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.5);color:inherit;text-decoration:none;font-size:.9em;white-space:nowrap';
+        $tag = 'font-size:.8em;padding:0 6px;border-radius:8px;border:1px solid rgba(128,128,128,.6);margin-left:4px;opacity:.85';
+        $td = '<td style="' . $css . '">';
+        $hook = $this->HookPath();
+        $out = '<script>function mzf(a){var i=new Image();i.src=a.href+"&t="+Date.now();a.textContent="✓ wird geprüft";return false;}</script>'
+            . '<div style="font-weight:bold;margin-bottom:6px">Firmware-Updates <span style="opacity:.6;font-weight:normal;font-size:.85em">· zuletzt geprüft '
+            . (!empty($data['checked']) ? date('d.m.Y H:i', $data['checked']) : '–') . '</span> '
+            . '<a href="' . $hook . '?a=fwcheck" onclick="return mzf(this)" style="' . $btn . ';font-weight:normal;margin-left:6px">Jetzt prüfen</a></div>';
+
+        $ccu = $data['ccu'] ?? [];
+        if ($this->ReadPropertyBoolean('FirmwareCCU')) {
+            $name = 'OpenCCU';
+            if (empty($ccu['installed'])) {
+                $out .= '<div style="padding:8px 10px;border-radius:8px;background:rgba(128,128,128,.12);margin-bottom:8px"><b>' . $name . '</b> installierte Version nicht lesbar (nur OpenCCU / RaspberryMatic, ReGa-Port 8181)'
+                    . (!empty($ccu['latest']) ? ' · neueste Version ' . htmlspecialchars($ccu['latest']) : '') . '</div>';
+            } elseif (!empty($ccu['latest']) && version_compare($ccu['latest'], $ccu['installed'], '>')) {
+                $out .= '<div style="padding:8px 10px;border-radius:8px;background:#f08c2b22;margin-bottom:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b style="color:#f08c2b">' . $name . '</b> installiert '
+                    . htmlspecialchars($ccu['installed']) . ' → verfügbar <b>' . htmlspecialchars($ccu['latest']) . '</b>'
+                    . (!empty($ccu['published']) ? ' <span style="opacity:.7">(veröffentlicht ' . date('d.m.Y', $ccu['published']) . ')</span>' : '')
+                    . ' <a href="' . htmlspecialchars($ccu['url'] ?? 'https://github.com/OpenCCU/OpenCCU/releases') . '" target="_blank" style="' . $btn . ';margin-left:auto">Versionshinweise</a></div>';
+            } elseif (empty($ccu['latest'])) {
+                $out .= '<div style="padding:8px 10px;border-radius:8px;background:rgba(128,128,128,.12);margin-bottom:8px"><b>' . $name . '</b> installiert ' . htmlspecialchars($ccu['installed'])
+                    . ' <span style="opacity:.7">(neueste Version konnte nicht abgefragt werden, Internet?)</span></div>';
+            } else {
+                $out .= '<div style="padding:8px 10px;border-radius:8px;background:#34a85322;margin-bottom:8px"><b style="color:#34a853">' . $name . '</b> ' . htmlspecialchars($ccu['installed']) . ' ist aktuell</div>';
+            }
+        }
+        if (empty($data['eq3'])) {
+            $out .= '<div style="opacity:.7;margin-bottom:6px">Hinweis: eQ-3-Updateserver nicht erreichbar. Angezeigt werden nur Updates, die schon auf der CCU liegen.</div>';
+        }
+
+        $count = ['update' => 0, 'loading' => 0, 'current' => 0];
+        $rows = [];
+        foreach ($data['devices'] ?? [] as $addr => $d) {
+            $count[in_array($d['state'], ['ready', 'download']) ? 'update' : $d['state']]++;
+            if ($d['state'] == 'current' && !$this->ReadPropertyBoolean('FirmwareShowCurrent')) {
+                continue;
+            }
+            $rows[] = ['addr' => $addr] + $d;
+        }
+        usort($rows, function ($a, $b) {
+            return [self::FW_STATES[$a['state']][2], $a['addr']] <=> [self::FW_STATES[$b['state']][2], $b['addr']];
+        });
+        $out .= '<div style="display:flex;gap:8px;margin-bottom:8px">';
+        foreach ([['update', 'Update verfügbar', '#f08c2b'], ['loading', 'wird übertragen', '#00a896'], ['current', 'aktuell', '#34a853']] as [$k, $l, $c]) {
+            $out .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $c . '22"><b style="display:block;font-size:1.4em;color:' . $c . '">' . $count[$k] . '</b>' . $l . '</div>';
+        }
+        $out .= '</div>';
+        $html = '';
+        foreach ($rows as $r) {
+            [$label, $c, $rank] = self::FW_STATES[$r['state']];
+            $oid = $this->DeviceInstanceID($r['addr']);
+            $html .= '<tr>'
+                . '<td style="' . $css . '" data-s="' . $rank . '"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:' . $c . '"></span>' . $label . '</td>'
+                . $td . htmlspecialchars($this->DeviceLabel($r['addr'])) . '</td>'
+                . $td . ($oid ?: '') . '</td>'
+                . '<td style="' . $css . ';font-family:monospace">' . htmlspecialchars($r['addr']) . '</td>'
+                . $td . htmlspecialchars($r['type']) . '<span style="' . $tag . '">' . $r['proto'] . '</span></td>'
+                . $td . htmlspecialchars($r['fw']) . '</td>'
+                . $td . ($r['state'] == 'current' ? '–' : '<b>' . htmlspecialchars($r['avail'] ?: 'neu') . '</b>') . '</td>'
+                . '<td style="' . $css . '" data-s="' . (int) $r['since'] . '">' . ($r['since'] ? date('d.m.Y', $r['since']) : '') . '</td>'
+                . '</tr>';
+        }
+        if ($html == '') {
+            $html = '<tr><td colspan="8" style="' . $css . ';opacity:.6">' . (count($data['devices'] ?? []) ? 'Alle Geräte sind aktuell ✓' : 'Keine Geräte gelesen (XML-RPC-Ports 2010/2001 der CCU erreichbar?)') . '</td></tr>';
+        }
+        $th = '<tr style="text-align:left;opacity:.7"><th>Status</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Installiert</th><th>Verfügbar</th><th>Seit</th></tr>';
+        return $out . '<table class="mzsort" data-key="fw' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>' . Meldezentrale_SortScript();
+    }
+
+    /** Variable "Firmware-Updates" im Ordner Servicemeldungen (oder unter der Instanz) */
+    private function FirmwareVariable(): int
+    {
+        if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
+            $this->RegisterVariableString('FirmwareList', 'Firmware-Updates', '~HTMLBox', 21);
+            return $this->GetIDForIdent('FirmwareList');
+        }
+        $vid = $this->ReadAttributeInteger('FirmwareVariableID');
+        if ($vid > 0 && IPS_VariableExists($vid)) {
+            return $vid;
+        }
+        if (IPS_GetKernelRunlevel() != KR_READY) {
+            return 0;
+        }
+        $cat = Meldezentrale_FindServiceCategory($this->ReadPropertyInteger('ServiceCategoryID'));
+        $ident = 'Firmware' . $this->InstanceID;
+        $vid = @IPS_GetObjectIDByIdent($ident, $cat);
+        if (!$vid) {
+            $vid = IPS_CreateVariable(3);
+            IPS_SetParent($vid, $cat);
+            IPS_SetIdent($vid, $ident);
+            IPS_SetName($vid, 'Firmware-Updates');
+            IPS_SetVariableCustomProfile($vid, '~HTMLBox');
+            IPS_SetPosition($vid, 105);
+        }
+        $this->WriteAttributeInteger('FirmwareVariableID', $vid);
+        $this->RegisterReference($vid);
+        $this->UnregisterVariable('FirmwareList');
+        return $vid;
+    }
+
+    private function RemoveFirmwareVariable(): void
+    {
+        $this->UnregisterVariable('FirmwareList');
     }
 }

@@ -363,6 +363,12 @@ abstract class MeldezentraleBase extends IPSModule
     {
     }
 
+    /** Weitere WebHook-Aktionen der abgeleiteten Module. true = erledigt */
+    protected function ExtraHookAction(string $action): bool
+    {
+        return false;
+    }
+
     public function AcknowledgeAll()
     {
         $this->WithStore(function (array &$store) {
@@ -868,6 +874,9 @@ abstract class MeldezentraleBase extends IPSModule
                 $this->RestoreDismissed();
                 break;
             default:
+                if ($this->ExtraHookAction($action)) {
+                    break;
+                }
                 http_response_code(400);
                 echo 'unbekannte Aktion';
                 return;

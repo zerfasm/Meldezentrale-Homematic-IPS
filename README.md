@@ -5,6 +5,8 @@ Professionelles Meldesystem mit zwei getrennten Protokollen:
 | Instanz | Quellen |
 |---|---|
 | **Meldeprotokoll IP-Symcon** | Alle Logmeldungen von Symcon (Fehler, Warnung, Erfolg, Hinweis, Custom), Instanzen im Fehlerzustand, optional Batterie-Variablen anderer Geräte (Zigbee, Shelly, …) |
+| **Batteriemonitor** | Batterieliste, Wechsel-Historie und Batteriestatistik aller batteriebetriebenen Homematic-Geräte |
+| **Systemprüfung IP-Symcon** | Defekte Objekte: Instanzen im Fehlerzustand oder ohne Modul, fehlerhafte Skripte, Ereignisse/Links mit gelöschtem Ziel, fehlende Profile, Medien ohne Datei |
 | **Meldeprotokoll CCU / RaspberryMatic** | Servicemeldungen der CCU, Wartungskanal aller Homematic-Geräte (LOWBAT, UNREACH, CONFIG_PENDING, SABOTAGE, DUTY_CYCLE, ERROR_…), optional Systemprotokoll (Syslog) der CCU |
 
 Voraussetzung: IP-Symcon **7.1 oder neuer** (für die eigene Kachel).
@@ -82,6 +84,36 @@ Alle batteriebetriebenen Homematic-Geräte werden automatisch erkannt. Das sind 
 MZB_BatteryChanged($id, 'MEQ1172093');   // Wechsel von Hand eintragen
 $liste = json_decode(MZB_GetBatteries($id), true);
 $hist  = json_decode(MZB_GetHistory($id, ''), true);  // '' = alle Geräte
+```
+
+## Firmware-Updates (Meldeprotokoll CCU)
+
+Das Meldeprotokoll CCU prüft alle 6 Stunden (einstellbar, Button *Jetzt prüfen*) die Firmware aller Homematic-Geräte und legt im Ordner Servicemeldungen die Variable `Firmware-Updates` an.
+
+- Installierte Firmware, Status und auf der CCU liegende Firmware kommen per XML-RPC (`listDevices`, Port 2010 HmIP, 2001 BidCos, 2000 Wired).
+- Die neueste Firmware je Gerätetyp holt das Modul wie die WebUI der CCU einmal täglich vom eQ-3-Updateserver (update.homematic.com). So erscheinen Updates auch, bevor du sie auf die CCU geladen hast: Status *auf CCU herunterladen* (rot) bzw. *liegt auf der CCU* (orange), *wird übertragen*, *bereit zur Installation*, *aktuell*.
+- OpenCCU / RaspberryMatic: installierte Version über ReGa (Port 8181), neueste Version einmal täglich aus den OpenCCU-Releases auf GitHub.
+- Jedes neue Update erscheint einmal als Hinweis (Thema Wartung) im CCU-Protokoll.
+
+## Systemprüfung IP-Symcon
+
+Vierte Instanz **Systemprüfung** (Präfix `MZY_`). Sie prüft alle 5 Minuten (einstellbar) den Objektbaum und legt im Ordner Servicemeldungen die Variable `Systemprüfung` an.
+
+| Art | Was gefunden wird | Schweregrad |
+|---|---|---|
+| Instanz | Fehlerzustand (Status ab 200, mit Statustext des Moduls), Modul nicht mehr installiert, optional deaktivierte Instanzen | Fehler |
+| Skript | Syntaxfehler, Skriptdatei fehlt | Fehler |
+| Ereignis | Auslöser-Variable, Ziel der Aktion oder Variable einer Bedingung gelöscht | Warnung |
+| Link | Ziel gelöscht | Warnung |
+| Variable | eigenes Profil existiert nicht, Aktionsskript gelöscht | Hinweis |
+| Medium | Datei fehlt | Hinweis |
+
+Die Liste ist sortierbar und zeigt Seit, Schweregrad, Art, ID, Objekt, Ort und Problem. Repariertes verschwindet bei der nächsten Prüfung von selbst. Mit *Ignorieren* wird ein Objekt nicht mehr gemeldet; in der Konfiguration (oder mit *Ignorierte wieder prüfen*) lässt sich das zurücknehmen. Optional schreibt die Instanz neue Funde zusätzlich ins Meldeprotokoll IP-Symcon (Thema System).
+
+```php
+MZY_Check($id);                                   // sofort prüfen
+$funde = json_decode(MZY_GetFindings($id), true); // aktuelle Funde
+MZY_Ignore($id, 12345);  MZY_Unignore($id, 12345);
 ```
 
 ## Befehle für Skripte

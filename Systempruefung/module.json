@@ -1,0 +1,11 @@
+{
+    "id": "{60FF735D-B67E-462C-B24B-EB0A517FFB52}",
+    "name": "Systempruefung",
+    "type": 3,
+    "vendor": "Meldezentrale",
+    "aliases": ["Systemprüfung IP-Symcon"],
+    "parentRequirements": [],
+    "childRequirements": [],
+    "implemented": [],
+    "prefix": "MZY"
+}
