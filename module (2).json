@@ -1,0 +1,11 @@
+{
+    "id": "{2981929E-BBF8-489C-B1CC-B9063CF10CF4}",
+    "name": "MeldeprotokollSymcon",
+    "type": 3,
+    "vendor": "Meldezentrale",
+    "aliases": ["Meldeprotokoll IP-Symcon"],
+    "parentRequirements": [],
+    "childRequirements": [],
+    "implemented": [],
+    "prefix": "MZS"
+}

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<script src="/icons.js" crossorigin="anonymous"></script>
+<style>
+    :root {
+        --c-error: #e53935;
+        --c-warning: #f2b705;
+        --c-notify: #f08c2b;
+        --c-success: #34a853;
+        --c-custom: var(--accent-color, #00c2a8);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; overflow: hidden; font-family: inherit; }
+    body { display: flex; flex-direction: column; color: var(--content-color); }
+    button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+
+    #head { display: flex; align-items: center; gap: 8px; padding: 4px 2px 6px; }
+    #title { font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .iconbtn { padding: 4px 6px; border-radius: 6px; opacity: .8; }
+    .iconbtn:hover { opacity: 1; background: color-mix(in srgb, var(--content-color) 10%, transparent); }
+
+    #summary { display: flex; gap: 6px; flex-wrap: wrap; padding-bottom: 6px; }
+    .sum { flex: 1 1 0; min-width: 64px; padding: 6px 8px; border-radius: 8px; text-align: center; cursor: pointer;
+           background: color-mix(in srgb, var(--c) 16%, transparent); }
+    .sum b { display: block; font-size: 1.5em; line-height: 1.1; color: var(--c); }
+    .sum span { font-size: .75em; opacity: .85; }
+
+    #tabs { display: flex; gap: 4px; margin-bottom: 6px; }
+    .tab { padding: 4px 10px; border-radius: 6px; opacity: .7; }
+    .tab.on { opacity: 1; background: color-mix(in srgb, var(--accent-color) 20%, transparent); font-weight: 600; }
+
+    .bar { display: flex; flex-wrap: wrap; gap: 0; margin-bottom: 6px; border-radius: 6px; overflow: hidden; }
+    .f { padding: 5px 10px; font-size: .85em; letter-spacing: .03em; text-transform: uppercase;
+         color: var(--accent-color); background: color-mix(in srgb, var(--c, var(--accent-color)) 14%, transparent); }
+    .f.on { color: var(--on-accent-color, #fff); background: var(--c, var(--accent-color)); }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+    .chip { padding: 3px 8px; border-radius: 12px; font-size: .8em;
+            border: 1px solid color-mix(in srgb, var(--content-color) 25%, transparent); }
+    .chip.on { background: var(--accent-color); color: var(--on-accent-color, #fff); border-color: var(--accent-color); }
+    #search { width: 100%; padding: 5px 8px; margin-bottom: 6px; border-radius: 6px; font: inherit; color: inherit;
+              background: color-mix(in srgb, var(--content-color) 6%, transparent);
+              border: 1px solid color-mix(in srgb, var(--content-color) 20%, transparent); }
+
+    #list { flex: 1; overflow-y: auto; }
+    .row { display: grid; grid-template-columns: 4px 22px 1fr auto; gap: 8px; align-items: start;
+           padding: 6px 6px 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--content-color) 10%, transparent); }
+    .row.unack { background: color-mix(in srgb, var(--c) 9%, transparent); }
+    .row.resolved { opacity: .6; }
+    .stripe { align-self: stretch; background: var(--c); border-radius: 2px; }
+    .ico { color: var(--c); text-align: center; padding-top: 2px; }
+    .meta { font-size: .75em; opacity: .75; display: flex; gap: 8px; flex-wrap: wrap; }
+    .src { font-weight: 600; }
+    .txt { word-break: break-word; }
+    .cnt { font-size: .7em; padding: 0 6px; border-radius: 8px; background: var(--c); color: #fff; margin-left: 4px; }
+    .badge { font-size: .7em; padding: 0 6px; border-radius: 8px; border: 1px solid var(--c); color: var(--c); }
+    .ack { padding: 2px 6px; border-radius: 6px; font-size: .8em; border: 1px solid color-mix(in srgb, var(--content-color) 30%, transparent); }
+    #empty { padding: 20px; text-align: center; opacity: .6; }
+
+    /* Kleine Kachel: nur Zusammenfassung */
+    body.compact #tabs, body.compact .bar, body.compact .chips, body.compact #search, body.compact #list, body.compact #empty { display: none; }
+    body.compact #summary { flex: 1; align-content: center; }
+</style>
+</head>
+<body>
+    <div id="head">
+        <span id="title">Meldungen</span>
+        <button class="iconbtn" title="Alle quittieren" onclick="ackAll()"><i class="fa-light fa-check-double"></i></button>
+    </div>
+    <div id="summary"></div>
+    <div id="tabs">
+        <button class="tab" data-v="active" onclick="setView('active')">Aktiv</button>
+        <button class="tab" data-v="log" onclick="setView('log')">Protokoll</button>
+    </div>
+    <div class="bar" id="sevbar"></div>
+    <div class="chips" id="topicbar"></div>
+    <input id="search" type="search" placeholder="Suchen …" oninput="state.q = this.value; render()" />
+    <div id="list"></div>
+    <div id="empty" style="display:none">Keine Meldungen</div>
+
+<script>
+    const SEV_COLOR = { ERROR: 'var(--c-error)', WARNING: 'var(--c-warning)', NOTIFY: 'var(--c-notify)', SUCCESS: 'var(--c-success)', CUSTOM: 'var(--c-custom)' };
+    const SEV_ICON = { ERROR: 'fa-circle-exclamation', WARNING: 'fa-triangle-exclamation', NOTIFY: 'fa-bell', SUCCESS: 'fa-circle-check', CUSTOM: 'fa-star' };
+    const TOPIC_ICON = { BATTERY: 'fa-battery-quarter', REACH: 'fa-wifi-slash', SECURITY: 'fa-shield-exclamation', MAINTENANCE: 'fa-screwdriver-wrench', SYSTEM: 'fa-server', SCRIPT: 'fa-code', OTHER: 'fa-circle-info' };
+
+    let data = { title: 'Meldungen', severities: {}, topics: {}, entries: [], active: [] };
+    let state = { view: 'active', sev: 'ALL', topic: 'ALL', q: '' };
+    let storeKey = 'meldezentrale';
+
+    function loadState() {
+        try { Object.assign(state, JSON.parse(localStorage.getItem(storeKey) || '{}')); } catch (e) {}
+        state.q = '';
+    }
+    function saveState() {
+        try { localStorage.setItem(storeKey, JSON.stringify({ view: state.view, sev: state.sev, topic: state.topic })); } catch (e) {}
+    }
+
+    function handleMessage(msg) {
+        const d = typeof msg === 'string' ? JSON.parse(msg) : msg;
+        const first = storeKey === 'meldezentrale';
+        data = d;
+        storeKey = 'meldezentrale:' + d.title;
+        if (first) loadState();
+        document.getElementById('title').textContent = d.title;
+        buildBars();
+        render();
+    }
+
+    function setView(v) { state.view = v; saveState(); render(); }
+    function setSev(s) { state.sev = s; saveState(); buildBars(); render(); }
+    function setTopic(t) { state.topic = t; saveState(); buildBars(); render(); }
+    function ack(id) { requestAction('Ack', id); }
+    function ackAll() { requestAction('AckAll', true); }
+
+    function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+    function fmt(ts) {
+        const d = new Date(ts * 1000), now = new Date();
+        const t = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        if (d.toDateString() === now.toDateString()) return 'Heute ' + t;
+        return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ' ' + t;
+    }
+
+    function buildBars() {
+        let h = '<button class="f' + (state.sev === 'ALL' ? ' on' : '') + '" onclick="setSev(\'ALL\')">Alle</button>';
+        for (const [k, label] of Object.entries(data.severities)) {
+            h += '<button class="f' + (state.sev === k ? ' on' : '') + '" style="--c:' + SEV_COLOR[k] + '" onclick="setSev(\'' + k + '\')">' + esc(label) + '</button>';
+        }
+        document.getElementById('sevbar').innerHTML = h;
+        let t = '<button class="chip' + (state.topic === 'ALL' ? ' on' : '') + '" onclick="setTopic(\'ALL\')">Alle Themen</button>';
+        for (const [k, label] of Object.entries(data.topics)) {
+            t += '<button class="chip' + (state.topic === k ? ' on' : '') + '" onclick="setTopic(\'' + k + '\')"><i class="fa-light ' + TOPIC_ICON[k] + '"></i> ' + esc(label) + '</button>';
+        }
+        document.getElementById('topicbar').innerHTML = t;
+    }
+
+    function summary() {
+        const a = data.active;
+        const unack = data.entries.filter(e => !e.ack).length;
+        const items = [
+            { c: 'var(--c-error)', n: a.filter(e => e.sev === 'ERROR').length, l: 'Fehler aktiv', go: () => { state.view = 'active'; setSev('ERROR'); } },
+            { c: 'var(--c-warning)', n: a.filter(e => e.sev === 'WARNING').length, l: 'Warnungen aktiv', go: () => { state.view = 'active'; setSev('WARNING'); } },
+            { c: 'var(--c-notify)', n: a.filter(e => e.topic === 'BATTERY').length, l: 'Batterie', go: () => { state.view = 'active'; state.sev = 'ALL'; setTopic('BATTERY'); } },
+            { c: 'var(--c-custom)', n: unack, l: 'Unquittiert', go: () => { state.sev = 'ALL'; state.topic = 'ALL'; setView('log'); } }
+        ];
+        const el = document.getElementById('summary');
+        el.innerHTML = '';
+        for (const it of items) {
+            const b = document.createElement('div');
+            b.className = 'sum';
+            b.style.setProperty('--c', it.c);
+            b.innerHTML = '<b>' + it.n + '</b><span>' + it.l + '</span>';
+            b.onclick = it.go;
+            el.appendChild(b);
+        }
+    }
+
+    function render() {
+        document.body.classList.toggle('compact', window.innerHeight < 230);
+        summary();
+        document.querySelectorAll('.tab').forEach(b => {
+            b.classList.toggle('on', b.dataset.v === state.view);
+            if (b.dataset.v === 'active') b.textContent = 'Aktiv (' + data.active.length + ')';
+        });
+        const src = state.view === 'active' ? data.active : data.entries;
+        const q = state.q.trim().toLowerCase();
+        const rows = src.filter(e =>
+            (state.sev === 'ALL' || e.sev === state.sev) &&
+            (state.topic === 'ALL' || e.topic === state.topic) &&
+            (!q || (e.source + ' ' + e.text).toLowerCase().includes(q)));
+        let h = '';
+        for (const e of rows) {
+            const cls = ['row'];
+            if (!e.ack) cls.push('unack');
+            if (state.view === 'log' && e.state === 'resolved' && e.sev !== 'SUCCESS') cls.push('resolved');
+            h += '<div class="' + cls.join(' ') + '" style="--c:' + SEV_COLOR[e.sev] + '">'
+              + '<div class="stripe"></div>'
+              + '<div class="ico"><i class="fa-light ' + (TOPIC_ICON[e.topic] || SEV_ICON[e.sev]) + '"></i></div>'
+              + '<div><div class="meta"><span>' + fmt(e.ts) + '</span><span>' + esc(data.severities[e.sev]) + ' · ' + esc(data.topics[e.topic]) + '</span>'
+              + (state.view === 'log' && e.state === 'active' ? '<span class="badge">aktiv</span>' : '')
+              + (state.view === 'log' && e.state === 'resolved' && e.sev !== 'SUCCESS' ? '<span class="badge">behoben</span>' : '')
+              + '</div><div><span class="src">' + esc(e.source) + '</span>' + (e.count > 1 ? '<span class="cnt">' + e.count + '×</span>' : '') + '</div>'
+              + '<div class="txt">' + esc(e.text) + '</div></div>'
+              + '<div>' + (!e.ack ? '<button class="ack" onclick="ack(' + e.id + ')" title="Quittieren"><i class="fa-light fa-check"></i></button>' : '') + '</div>'
+              + '</div>';
+        }
+        document.getElementById('list').innerHTML = h;
+        document.getElementById('empty').style.display = rows.length ? 'none' : 'block';
+        document.getElementById('empty').textContent = state.view === 'active' ? 'Keine aktiven Störungen' : 'Keine Meldungen';
+    }
+
+    window.addEventListener('resize', render);
+</script>
+</body>
+</html>

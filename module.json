@@ -1,0 +1,11 @@
+{
+    "id": "{820A68C6-07FF-4671-9421-2FD3B8B427F0}",
+    "name": "MeldeprotokollCCU",
+    "type": 3,
+    "vendor": "Meldezentrale",
+    "aliases": ["Meldeprotokoll CCU / RaspberryMatic"],
+    "parentRequirements": ["{8E4D9B23-E0F2-1E05-41D8-C21EA53B8706}"],
+    "childRequirements": [],
+    "implemented": ["{9082C662-7864-D5CA-863F-53999200D897}"],
+    "prefix": "MZC"
+}
