@@ -347,6 +347,22 @@ abstract class MeldezentraleBase extends IPSModule
         $this->RefreshOutputs();
     }
 
+    /** Geloeschte, aber weiter bestehende Stoerungen wieder anzeigen */
+    public function RestoreDismissed()
+    {
+        $this->WithStore(function (array &$store) {
+            $store['dismissed'] = [];
+            return true;
+        });
+        $this->RefreshOutputs();
+        // sofort neu einlesen, damit weiter bestehende Stoerungen wieder erscheinen
+        $this->AfterRestoreDismissed();
+    }
+
+    protected function AfterRestoreDismissed(): void
+    {
+    }
+
     public function AcknowledgeAll()
     {
         $this->WithStore(function (array &$store) {
@@ -683,6 +699,11 @@ abstract class MeldezentraleBase extends IPSModule
         $this->SetIfChanged('Unacked', $unacked);
         $html = $this->BuildHtmlList($store);
         $listID = $this->ReadAttributeInteger('ListVariableID');
+        if ($this->ReadPropertyBoolean('UseServiceCategory') && !($listID > 0 && IPS_VariableExists($listID))) {
+            // Liste (oder Ordner) wurde im Objektbaum geloescht: neu anlegen
+            $this->SetupStructure();
+            $listID = $this->ReadAttributeInteger('ListVariableID');
+        }
         if ($listID > 0 && IPS_VariableExists($listID)) {
             if (GetValue($listID) !== $html) {
                 SetValueString($listID, $html);
@@ -843,6 +864,9 @@ abstract class MeldezentraleBase extends IPSModule
             case 'ackall':
                 $this->AcknowledgeAll();
                 break;
+            case 'restore':
+                $this->RestoreDismissed();
+                break;
             default:
                 http_response_code(400);
                 echo 'unbekannte Aktion';
@@ -906,7 +930,13 @@ abstract class MeldezentraleBase extends IPSModule
         $script = '<script>function mz(a,c){if(c&&!a.dataset.s){a.dataset.s=1;a.textContent="Sicher?";a.style.background="#e53935";a.style.color="#fff";'
             . 'setTimeout(function(){delete a.dataset.s;a.textContent="Löschen";a.style.background="";a.style.color="";},3000);return false;}'
             . 'var i=new Image();i.src=a.href+"&t="+Date.now();var r=a.closest("tr");if(r){r.style.opacity=.4;}var t=a.textContent;a.textContent="✓ erledigt";setTimeout(function(){a.textContent=t;},2500);return false;}</script>';
-        $all = '<div style="margin-bottom:6px"><a href="' . $hook . '?a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a></div>';
+        $all = '<div style="margin-bottom:6px"><a href="' . $hook . '?a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a>';
+        $nd = count($store['dismissed'] ?? []);
+        if ($nd > 0) {
+            $all .= ' <span style="opacity:.7;margin-left:8px">' . $nd . ' gelöschte Störung' . ($nd > 1 ? 'en' : '') . ' ausgeblendet, bis sie behoben ' . ($nd > 1 ? 'sind' : 'ist') . '</span> '
+                . '<a href="' . $hook . '?a=restore" onclick="return mz(this)" style="' . $btn . '">Wieder anzeigen</a>';
+        }
+        $all .= '</div>';
         return $script . $all . '<table class="mzsort" data-key="list' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">'
             . '<tr style="text-align:left;opacity:.7"><th>Datum / Uhrzeit</th><th>Schweregrad</th><th>Thema</th><th>ID</th><th>Seriennr.</th><th>Quelle</th><th>Meldung</th><th></th></tr>'
             . str_replace('<td>', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25)">', str_replace('<td style="', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25);', $rows))

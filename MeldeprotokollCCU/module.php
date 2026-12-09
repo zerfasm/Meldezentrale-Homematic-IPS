@@ -193,6 +193,11 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $this->SendDebug('Rescan', count($watched) . ' Wartungsvariablen überwacht', 0);
     }
 
+    protected function AfterRestoreDismissed(): void
+    {
+        $this->UpdateServiceMessages();
+    }
+
     /** Servicemeldungen von der CCU lesen und mit aktiven Zustaenden abgleichen */
     public function UpdateServiceMessages()
     {

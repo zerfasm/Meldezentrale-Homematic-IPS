@@ -56,6 +56,8 @@ Die Log-Level der CCU werden so übernommen: Fatal und Error als *Fehler*, Warni
 
 Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen` an (falls noch nicht vorhanden), verschiebt sich selbst dorthin und legt dort die Variable `Meldungsliste CCU / RaspberryMatic` bzw. `Meldungsliste IP-Symcon` an. Abschaltbar oder anderer Ordner unter *Ablage im Objektbaum*.
 
+**Gelöschte Störungen:** Löschst du eine Störung, die noch besteht (oder leerst das Protokoll), bleibt sie ausgeblendet, bis sie behoben ist. Danach wird sie beim nächsten Auftreten wieder gemeldet. Über der Liste steht dann, wie viele Störungen ausgeblendet sind, mit dem Button *Wieder anzeigen* (Skript: `MZC_RestoreDismissed($id)`). Wird eine Liste oder der Ordner im Objektbaum gelöscht, legt das Modul sie automatisch neu an.
+
 **Sortieren:** Ein Klick auf einen Spaltenkopf sortiert jede Liste (Meldungen, Batterieliste, Wechsel-Historie) aufsteigend, ein zweiter Klick absteigend. Die gewählte Sortierung merkt sich der Browser.
 
 ## Variablen der Instanz

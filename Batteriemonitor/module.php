@@ -888,6 +888,11 @@ class Batteriemonitor extends IPSModule
     private function WriteList(string $attr, string $ident, string $html): void
     {
         $vid = $this->ReadAttributeInteger($attr);
+        if ($this->ReadPropertyBoolean('UseServiceCategory') && !($vid > 0 && IPS_VariableExists($vid)) && IPS_GetKernelRunlevel() == KR_READY) {
+            // Liste (oder Ordner) wurde im Objektbaum geloescht: neu anlegen
+            $this->SetupStructure();
+            $vid = $this->ReadAttributeInteger($attr);
+        }
         if ($vid > 0 && IPS_VariableExists($vid)) {
             if (GetValue($vid) !== $html) {
                 SetValueString($vid, $html);
