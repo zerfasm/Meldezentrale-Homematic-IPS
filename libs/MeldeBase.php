@@ -136,6 +136,9 @@ abstract class MeldezentraleBase extends IPSModule
                 if (empty($e['oid'])) {
                     $e['oid'] = $this->GuessObjectID((string) $e['source'], (string) $e['text']);
                 }
+                if (empty($e['serial']) && !empty($e['oid'])) {
+                    $e['serial'] = $this->SerialForObject((int) $e['oid']);
+                }
             }
             unset($e);
             foreach ($store['active'] as &$a) {
@@ -145,6 +148,9 @@ abstract class MeldezentraleBase extends IPSModule
                 }
                 if (empty($a['oid'])) {
                     $a['oid'] = $this->GuessObjectID((string) $a['source'], (string) $a['text']);
+                }
+                if (empty($a['serial']) && !empty($a['oid'])) {
+                    $a['serial'] = $this->SerialForObject((int) $a['oid']);
                 }
             }
             unset($a);
@@ -514,6 +520,9 @@ abstract class MeldezentraleBase extends IPSModule
     private function MakeEntry(array &$store, string $sev, string $topic, string $source, string $text, string $key, string $state, int $ts, int $oid = 0, string $serial = ''): array
     {
         $store['seq'] = ($store['seq'] ?? 0) + 1;
+        if ($serial == '' && $oid > 0) {
+            $serial = $this->SerialForObject($oid);
+        }
         return [
             'id'     => $store['seq'],
             'ts'     => $ts,
@@ -1016,6 +1025,23 @@ abstract class MeldezentraleBase extends IPSModule
             }
         }
         return 0;
+    }
+
+    /** Homematic-Seriennummer eines Objekts (Geraete-Instanz oder deren Variable), sonst '' */
+    protected function SerialForObject(int $id): string
+    {
+        for ($i = 0; $i < 3 && $id > 0 && IPS_ObjectExists($id); $i++) {
+            if (IPS_InstanceExists($id)) {
+                if (IPS_GetInstance($id)['ModuleInfo']['ModuleID'] == '{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}') {
+                    $address = (string) @IPS_GetProperty($id, 'Address');
+                    $p = strpos($address, ':');
+                    return $p === false ? $address : substr($address, 0, $p);
+                }
+                return '';
+            }
+            $id = IPS_GetParent($id);
+        }
+        return '';
     }
 
     /** Name eines Objekts mit uebergeordnetem Objekt (meist Raum) */
