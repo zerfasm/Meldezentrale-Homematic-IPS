@@ -3,12 +3,10 @@
 declare(strict_types=1);
 
 /**
- * Updates IP-Symcon (fuer die Systempruefung)
+ * Updates IP-Symcon (fuer die Systempruefung), nur die Software selbst
  *
  *  - IP-Symcon: installierte Version, Update im eigenen Kanal (IPS_GetAvailableUpdates),
  *    andere Kanaele soweit vom Updateserver lesbar
- *  - Module: alle installierten Bibliotheken mit Quelle (Store / Git), Branch und Version.
- *    Git-Module auf GitHub werden gegen den gewaehlten Branch geprueft (library.json und letzter Commit).
  */
 trait SymconUpdates
 {
@@ -20,9 +18,7 @@ trait SymconUpdates
         $this->RegisterPropertyInteger('UpdateInterval', 6);
         $this->RegisterPropertyString('UpdateChannel', '');
         $this->RegisterPropertyBoolean('UpdateOtherChannels', true);
-        $this->RegisterPropertyBoolean('UpdateShowCurrent', true);
         $this->RegisterPropertyBoolean('UpdateForward', true);
-        $this->RegisterPropertyString('ModuleChannels', '[]');
         $this->RegisterAttributeString('Updates', '{}');
         $this->RegisterAttributeInteger('UpdatesVariableID', 0);
         $this->RegisterTimer('Updates', 0, 'MZY_CheckUpdates($_IPS[\'TARGET\']);');
@@ -35,42 +31,15 @@ trait SymconUpdates
         foreach (self::$channels as $k => $l) {
             $opts[] = ['caption' => $l, 'value' => $k];
         }
-        // Module fuer die Kanalauswahl
-        $data = json_decode($this->ReadAttributeString('Updates'), true) ?: [];
-        $values = [];
-        $saved = [];
-        foreach (json_decode($this->ReadPropertyString('ModuleChannels'), true) ?: [] as $r) {
-            $saved[$r['Module']] = $r['Channel'];
-        }
-        foreach ($data['modules'] ?? [] as $m) {
-            $values[] = ['Module' => $m['name'], 'Source' => $m['source'], 'Installed' => $m['branch'] ?: '–', 'Channel' => $saved[$m['name']] ?? ''];
-        }
         return [
             'type'    => 'ExpansionPanel',
-            'caption' => 'Updates IP-Symcon und Module',
+            'caption' => 'Updates IP-Symcon',
             'items'   => [
-                ['type' => 'CheckBox', 'name' => 'UpdateCheck', 'caption' => 'Auf Updates von IP-Symcon und Modulen prüfen (Liste "Updates IP-Symcon")'],
+                ['type' => 'CheckBox', 'name' => 'UpdateCheck', 'caption' => 'Auf Updates von IP-Symcon prüfen (Liste "Updates IP-Symcon")'],
                 ['type' => 'NumberSpinner', 'name' => 'UpdateInterval', 'caption' => 'Prüfen alle', 'suffix' => 'Stunden', 'minimum' => 1],
                 ['type' => 'Select', 'name' => 'UpdateChannel', 'caption' => 'Update-Kanal von IP-Symcon für die Meldung', 'options' => $opts],
                 ['type' => 'CheckBox', 'name' => 'UpdateOtherChannels', 'caption' => 'Andere Kanäle zur Info mit anzeigen'],
-                ['type' => 'CheckBox', 'name' => 'UpdateShowCurrent', 'caption' => 'Aktuelle Module in der Liste anzeigen'],
-                ['type' => 'CheckBox', 'name' => 'UpdateForward', 'caption' => 'Neue Updates ins Meldeprotokoll IP-Symcon schreiben (Hinweis, Thema System)'],
-                ['type' => 'Label', 'caption' => 'Kanal je Modul: leer = installierter Branch. Bei Git-Modulen den Branch eintragen (z. B. main, beta). Store-Module lassen sich nicht per Skript prüfen.'],
-                [
-                    'type'     => 'List',
-                    'name'     => 'ModuleChannels',
-                    'caption'  => 'Kanal je Modul (Liste füllt sich nach der ersten Prüfung)',
-                    'rowCount' => min(12, max(3, count($values))),
-                    'add'      => false,
-                    'delete'   => false,
-                    'columns'  => [
-                        ['caption' => 'Modul', 'name' => 'Module', 'width' => 'auto'],
-                        ['caption' => 'Quelle', 'name' => 'Source', 'width' => '140px'],
-                        ['caption' => 'Installiert', 'name' => 'Installed', 'width' => '120px'],
-                        ['caption' => 'Melden für Kanal / Branch', 'name' => 'Channel', 'width' => '200px', 'edit' => ['type' => 'ValidationTextBox']]
-                    ],
-                    'values' => $values
-                ]
+                ['type' => 'CheckBox', 'name' => 'UpdateForward', 'caption' => 'Neue Updates ins Meldeprotokoll IP-Symcon schreiben (Hinweis, Thema System)']
             ]
         ];
     }
@@ -88,25 +57,14 @@ trait SymconUpdates
         }
     }
 
-    /** IP-Symcon und Module auf Updates pruefen */
+    /** IP-Symcon auf Updates pruefen */
     public function CheckUpdates()
     {
         if (!$this->ReadPropertyBoolean('UpdateCheck')) {
             return;
         }
         $old = json_decode($this->ReadAttributeString('Updates'), true) ?: [];
-        $data = ['checked' => time(), 'kernel' => $this->CheckKernel($old['kernel'] ?? []), 'modules' => []];
-        $oldMods = [];
-        foreach ($old['modules'] ?? [] as $m) {
-            $oldMods[$m['name']] = $m;
-        }
-        foreach ($this->CheckModules($oldMods) as $m) {
-            $data['modules'][] = $m;
-            $o = $oldMods[$m['name']] ?? null;
-            if ($m['state'] == 'update' && (!$o || $o['state'] != 'update' || ($o['avail'] ?? '') != $m['avail'])) {
-                $this->ForwardUpdate('Modul ' . $m['name'] . ': Update verfügbar ' . $m['version'] . ' → ' . $m['avail'] . ($m['branch'] != '' ? ' (' . $m['branch'] . ')' : ''));
-            }
-        }
+        $data = ['checked' => time(), 'kernel' => $this->CheckKernel($old['kernel'] ?? [])];
         $k = $data['kernel'];
         if (!empty($k['update']) && ($old['kernel']['notified'] ?? '') != $k['update']['label']) {
             $this->ForwardUpdate('IP-Symcon: Update verfügbar ' . $k['installed'] . ' → ' . $k['update']['label'] . ' (' . (self::$channels[$k['channel']] ?? $k['channel']) . ')');
@@ -209,142 +167,6 @@ trait SymconUpdates
         return version_compare($this->NormVersion($label), $this->NormVersion($installed), '>');
     }
 
-    // ---------------------------------------------------------------------
-    // Module
-    // ---------------------------------------------------------------------
-
-    /** Ordner jeder installierten Bibliothek: LibraryID => [Pfad, Quelle] */
-    private function LibraryFolders(): array
-    {
-        $base = rtrim(IPS_GetKernelDir(), '/\\') . DIRECTORY_SEPARATOR . 'modules';
-        $map = [];
-        $scan = function (string $dir, string $source) use (&$map) {
-            foreach (glob($dir . DIRECTORY_SEPARATOR . '*', GLOB_ONLYDIR) ?: [] as $d) {
-                $lib = json_decode((string) @file_get_contents($d . DIRECTORY_SEPARATOR . 'library.json'), true);
-                if (is_array($lib) && !empty($lib['id'])) {
-                    $map[strtoupper($lib['id'])] = ['path' => $d, 'source' => $source, 'lib' => $lib];
-                }
-            }
-        };
-        $scan($base, 'Git');
-        $scan($base . DIRECTORY_SEPARATOR . '.store', 'Store');
-        return $map;
-    }
-
-    private function CheckModules(array $oldMods): array
-    {
-        $folders = $this->LibraryFolders();
-        $chan = [];
-        foreach (json_decode($this->ReadPropertyString('ModuleChannels'), true) ?: [] as $r) {
-            if (trim((string) ($r['Channel'] ?? '')) != '') {
-                $chan[$r['Module']] = trim((string) $r['Channel']);
-            }
-        }
-        $out = [];
-        foreach (IPS_GetLibraryList() as $lid) {
-            $l = @IPS_GetLibrary($lid);
-            if (!$l || stripos((string) $l['Author'], 'Symcon GmbH') !== false) {
-                continue;
-            }
-            $f = $folders[strtoupper($lid)] ?? null;
-            $m = [
-                'name'    => (string) $l['Name'],
-                'version' => (string) $l['Version'] . (!empty($l['Build']) ? ' (' . $l['Build'] . ')' : ''),
-                'source'  => $f ? $f['source'] : 'unbekannt',
-                'branch'  => '',
-                'avail'   => '',
-                'state'   => 'unknown',
-                'note'    => '',
-                'since'   => 0
-            ];
-            if ($f && $f['source'] == 'Git') {
-                $this->CheckGitModule($f['path'], $m, $chan[$m['name']] ?? '', $l);
-            } elseif ($f && $f['source'] == 'Store') {
-                $m['note'] = 'Store: Update und Kanal nur im Store sichtbar';
-            } else {
-                $m['note'] = 'Ordner nicht gefunden';
-            }
-            $o = $oldMods[$m['name']] ?? null;
-            $m['since'] = $m['state'] == 'update' ? (($o && $o['state'] == 'update' && $o['avail'] == $m['avail']) ? $o['since'] : time()) : 0;
-            $out[] = $m;
-        }
-        usort($out, function ($a, $b) {
-            return strcasecmp($a['name'], $b['name']);
-        });
-        return $out;
-    }
-
-    /** Git-Modul: Branch und Commit aus .git, neueste library.json des Branches von GitHub */
-    private function CheckGitModule(string $path, array &$m, string $wanted, array $lib): void
-    {
-        $git = $path . DIRECTORY_SEPARATOR . '.git';
-        if (!is_dir($git)) {
-            $m['source'] = 'lokal';
-            $m['note'] = 'ohne Git (manuell kopiert), nicht prüfbar';
-            return;
-        }
-        $head = trim((string) @file_get_contents($git . DIRECTORY_SEPARATOR . 'HEAD'));
-        $branch = preg_match('#^ref:\s*refs/heads/(.+)$#', $head, $hm) ? $hm[1] : '';
-        $m['branch'] = $branch;
-        $local = $branch != '' ? trim((string) @file_get_contents($git . DIRECTORY_SEPARATOR . 'refs' . DIRECTORY_SEPARATOR . 'heads' . DIRECTORY_SEPARATOR . $branch)) : $head;
-        if ($local == '' && $branch != '') {
-            // gepackte Referenzen
-            $packed = (string) @file_get_contents($git . DIRECTORY_SEPARATOR . 'packed-refs');
-            if (preg_match('#^([0-9a-f]{40}) refs/heads/' . preg_quote($branch, '#') . '$#m', $packed, $pm)) {
-                $local = $pm[1];
-            }
-        }
-        $config = (string) @file_get_contents($git . DIRECTORY_SEPARATOR . 'config');
-        $target = $wanted != '' ? $wanted : $branch;
-        if ($wanted != '' && $wanted != $branch) {
-            $m['branch'] = $branch . ' → meldet ' . $wanted;
-        }
-        if (!preg_match('#github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?\s*$#mi', $config, $gm) || $target == '') {
-            // nicht auf GitHub: Pruefung der Modulverwaltung nutzen (nicht dokumentiert)
-            $m['note'] = 'nicht auf GitHub';
-            $this->CheckViaModuleControl($m, basename($path));
-            return;
-        }
-        $ctx = stream_context_create(['http' => ['timeout' => 15, 'header' => "User-Agent: Meldezentrale-IPSymcon\r\nAccept: application/vnd.github+json"]]);
-        $res = @file_get_contents('https://api.github.com/repos/' . $gm[1] . '/' . $gm[2] . '/branches/' . rawurlencode($target), false, $ctx);
-        $j = $res !== false ? json_decode($res, true) : null;
-        if (!is_array($j) || empty($j['commit']['sha'])) {
-            $m['note'] = 'GitHub nicht erreichbar oder Branch "' . $target . '" unbekannt';
-            $this->CheckViaModuleControl($m, basename($path));
-            return;
-        }
-        $remoteSha = $j['commit']['sha'];
-        $remoteLib = json_decode((string) @file_get_contents('https://raw.githubusercontent.com/' . $gm[1] . '/' . $gm[2] . '/' . $remoteSha . '/library.json', false, $ctx), true);
-        $remoteVer = is_array($remoteLib) ? ((string) ($remoteLib['version'] ?? '') . (!empty($remoteLib['build']) ? ' (' . $remoteLib['build'] . ')' : '')) : '';
-        if ($remoteSha == $local) {
-            $m['state'] = 'current';
-        } else {
-            $m['state'] = 'update';
-            $m['avail'] = $remoteVer != '' ? $remoteVer : substr($remoteSha, 0, 7);
-            if ($remoteVer == $m['version']) {
-                $m['avail'] .= ' · neuere Änderungen';
-            }
-        }
-    }
-
-    /** Pruefung der Modulverwaltung (nicht dokumentiert, kann sich mit Symcon-Updates aendern) */
-    private function CheckViaModuleControl(array &$m, string $folder): void
-    {
-        $mc = IPS_GetInstanceListByModuleID('{B8A5067A-AFC2-3798-FEDC-BCD02A45615E}');
-        if (count($mc) == 0 || !function_exists('MC_IsModuleUpdateAvailable')) {
-            return;
-        }
-        try {
-            $m['state'] = MC_IsModuleUpdateAvailable($mc[0], $folder) ? 'update' : 'current';
-            if ($m['state'] == 'update') {
-                $m['avail'] = 'neuer';
-            }
-            $m['note'] = '';
-        } catch (Throwable $e) {
-            $this->SendDebug('Updates', 'MC_IsModuleUpdateAvailable: ' . $e->getMessage(), 0);
-        }
-    }
-
     private function ForwardUpdate(string $text): void
     {
         if (!$this->ReadPropertyBoolean('UpdateForward') || !function_exists('MZS_AddMessage')) {
@@ -415,43 +237,7 @@ trait SymconUpdates
         }
         $out .= '</table>';
 
-        // Module
-        $states = ['update' => ['Update verfügbar', '#f08c2b', 0], 'unknown' => ['nicht prüfbar', '#9e9e9e', 1], 'current' => ['aktuell', '#34a853', 2]];
-        $count = ['update' => 0, 'current' => 0, 'unknown' => 0];
-        $mods = $data['modules'] ?? [];
-        foreach ($mods as $m) {
-            $count[$m['state']]++;
-        }
-        usort($mods, function ($a, $b) use ($states) {
-            return [$states[$a['state']][2], strtolower($a['name'])] <=> [$states[$b['state']][2], strtolower($b['name'])];
-        });
-        $out .= '<div style="display:flex;gap:8px;margin-bottom:8px">';
-        foreach ([['update', 'Modul-Updates', '#f08c2b'], ['current', 'Module aktuell', '#34a853'], ['unknown', 'nicht prüfbar', '#9e9e9e']] as [$s, $l, $c]) {
-            $out .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $c . '22"><b style="display:block;font-size:1.4em;color:' . $c . '">' . $count[$s] . '</b>' . $l . '</div>';
-        }
-        $out .= '</div>';
-        $rows = '';
-        foreach ($mods as $m) {
-            if ($m['state'] == 'current' && !$this->ReadPropertyBoolean('UpdateShowCurrent')) {
-                continue;
-            }
-            [$label, $c, $rank] = $states[$m['state']];
-            $rows .= '<tr>'
-                . '<td style="' . $css . '" data-s="' . $rank . '"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:' . $c . '"></span>' . $label . '</td>'
-                . $td . htmlspecialchars($m['name']) . '</td>'
-                . $td . '<span style="' . $tag . '">' . htmlspecialchars($m['source']) . '</span></td>'
-                . $td . htmlspecialchars($m['branch'] ?: '–') . '</td>'
-                . $td . htmlspecialchars($m['version']) . '</td>'
-                . $td . ($m['state'] == 'update' ? '<b>' . htmlspecialchars($m['avail']) . '</b>' : '–') . '</td>'
-                . '<td style="' . $css . '" data-s="' . (int) $m['since'] . '">' . ($m['since'] ? date('d.m.Y', $m['since']) : '') . '</td>'
-                . $td . '<span style="opacity:.7">' . htmlspecialchars($m['note']) . '</span></td>'
-                . '</tr>';
-        }
-        if ($rows == '') {
-            $rows = '<tr><td colspan="8" style="' . $css . ';opacity:.6">' . (count($mods) ? 'Alle Module sind aktuell ✓' : 'Keine zusätzlichen Module installiert') . '</td></tr>';
-        }
-        $th = '<tr style="text-align:left;opacity:.7"><th>Status</th><th>Modul</th><th>Quelle</th><th>Kanal / Branch</th><th>Installiert</th><th>Verfügbar</th><th>Seit</th><th>Hinweis</th></tr>';
-        return $out . '<table class="mzsort" data-key="upd' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $rows . '</table>' . Meldezentrale_SortScript();
+        return $out;
     }
 
     private function UpdatesVariable(): int

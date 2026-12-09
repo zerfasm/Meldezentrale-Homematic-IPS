@@ -1,0 +1,412 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../libs/Structure.php';
+
+/**
+ * Funkqualitaet Homematic
+ *
+ *  - Empfangsstaerke je Geraet (RSSI_DEVICE = Geraet hoert CCU, RSSI_PEER = CCU hoert Geraet)
+ *    ueber ReGa (Port 8181), sonst aus den Symcon-Variablen der Homematic-Instanzen
+ *  - Duty Cycle der CCU (BidCos per XML-RPC listBidcosInterfaces, HmIP per DUTY_CYCLE_LEVEL)
+ *  - Liste "Funkqualität Homematic" im Ordner Servicemeldungen
+ */
+class Funkqualitaet extends IPSModule
+{
+    private const HM_SOCKET = '{A151ECE9-D733-4FB9-AA15-7F7DD10C58AF}';
+    private const HM_DEVICE = '{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}';
+    private const CCU_LOG = '{820A68C6-07FF-4671-9421-2FD3B8B427F0}';
+    private const QUALITY = [
+        'bad'     => ['schlecht', '#e53935', 0],
+        'medium'  => ['mäßig', '#f2b705', 1],
+        'good'    => ['gut', '#34a853', 2],
+        'unknown' => ['kein Wert', '#9e9e9e', 3]
+    ];
+
+    public function Create()
+    {
+        parent::Create();
+        $this->RegisterPropertyInteger('Interval', 15);
+        $this->RegisterPropertyInteger('LimitMedium', -80);
+        $this->RegisterPropertyInteger('LimitBad', -90);
+        $this->RegisterPropertyBoolean('ShowUnknown', false);
+        $this->RegisterPropertyBoolean('ForwardToLog', true);
+        $this->RegisterPropertyInteger('ForwardAfter', 3);
+        $this->RegisterPropertyBoolean('UseServiceCategory', true);
+        $this->RegisterPropertyInteger('ServiceCategoryID', 0);
+        $this->RegisterAttributeString('Data', '{}');
+        $this->RegisterAttributeInteger('ListVariableID', 0);
+        $this->RegisterTimer('Update', 0, 'MZR_Update($_IPS[\'TARGET\']);');
+    }
+
+    public function ApplyChanges()
+    {
+        parent::ApplyChanges();
+        $this->RegisterVariableInteger('CountBad', 'Empfang schlecht', '', 10);
+        $this->RegisterVariableInteger('CountMedium', 'Empfang mäßig', '', 11);
+        $this->RegisterVariableInteger('DutyCycleMax', 'Duty Cycle (höchster Wert)', '~Intensity.100', 12);
+        $this->RegisterMessage(0, IPS_KERNELMESSAGE);
+        if (IPS_GetKernelRunlevel() == KR_READY) {
+            $this->Start();
+        }
+    }
+
+    public function MessageSink($TimeStamp, $SenderID, $Message, $Data)
+    {
+        if ($Message == IPS_KERNELMESSAGE && $Data[0] == KR_READY) {
+            $this->Start();
+        }
+    }
+
+    public function GetConfigurationForm()
+    {
+        return json_encode([
+            'elements' => [
+                ['type' => 'NumberSpinner', 'name' => 'Interval', 'caption' => 'Aktualisieren alle', 'suffix' => 'Minuten', 'minimum' => 5],
+                ['type' => 'NumberSpinner', 'name' => 'LimitMedium', 'caption' => 'Mäßig ab (schlechter als)', 'suffix' => 'dBm'],
+                ['type' => 'NumberSpinner', 'name' => 'LimitBad', 'caption' => 'Schlecht ab (schlechter als)', 'suffix' => 'dBm'],
+                ['type' => 'CheckBox', 'name' => 'ShowUnknown', 'caption' => 'Geräte ohne Empfangswert in der Liste zeigen'],
+                ['type' => 'CheckBox', 'name' => 'ForwardToLog', 'caption' => 'Dauerhaft schlechten Empfang als Hinweis ins Meldeprotokoll CCU schreiben'],
+                ['type' => 'NumberSpinner', 'name' => 'ForwardAfter', 'caption' => '… wenn so oft hintereinander schlecht', 'suffix' => 'Prüfungen', 'minimum' => 1],
+                [
+                    'type'    => 'ExpansionPanel',
+                    'caption' => 'Ablage im Objektbaum',
+                    'items'   => [
+                        ['type' => 'CheckBox', 'name' => 'UseServiceCategory', 'caption' => 'In den Ordner "Servicemeldungen" legen, Liste als eigene Variable dort'],
+                        ['type' => 'SelectCategory', 'name' => 'ServiceCategoryID', 'caption' => 'Ordner (leer = "Servicemeldungen")']
+                    ]
+                ]
+            ],
+            'actions' => [['type' => 'Button', 'caption' => 'Jetzt aktualisieren', 'onClick' => 'MZR_Update($id);']],
+            'status'  => []
+        ]);
+    }
+
+    private function Start(): void
+    {
+        $this->SetupStructure();
+        $this->SetTimerInterval('Update', max(5, $this->ReadPropertyInteger('Interval')) * 60 * 1000);
+        $this->Update();
+        $this->SetStatus(102);
+    }
+
+    /** Empfang und Duty Cycle neu einlesen */
+    public function Update()
+    {
+        $old = json_decode($this->ReadAttributeString('Data'), true) ?: [];
+        $devices = $this->ReadRega();
+        if ($devices === null) {
+            $devices = $this->ReadSymconVariables();
+        }
+        $duty = $this->ReadDutyCycle($devices);
+        $bad = 0;
+        $medium = 0;
+        foreach ($devices as $sn => &$d) {
+            $d['quality'] = $this->Quality($d['dev'], $d['peer']);
+            $d['badCount'] = $d['quality'] == 'bad' ? (($old['devices'][$sn]['badCount'] ?? 0) + 1) : 0;
+            $bad += $d['quality'] == 'bad' ? 1 : 0;
+            $medium += $d['quality'] == 'medium' ? 1 : 0;
+            if ($d['badCount'] == max(1, $this->ReadPropertyInteger('ForwardAfter'))) {
+                $this->Forward($sn, $d);
+            }
+        }
+        unset($d);
+        $data = ['checked' => time(), 'devices' => $devices, 'duty' => $duty];
+        $this->WriteAttributeString('Data', json_encode($data));
+        $this->SetValue('CountBad', $bad);
+        $this->SetValue('CountMedium', $medium);
+        $max = 0;
+        foreach ($duty as $x) {
+            $max = max($max, (int) $x['value']);
+        }
+        $this->SetValue('DutyCycleMax', $max);
+        $this->Render($data);
+    }
+
+    /** Funkqualitaet als JSON (fuer Skripte und den Tagesbericht) */
+    public function GetQuality()
+    {
+        return $this->ReadAttributeString('Data');
+    }
+
+    // ---------------------------------------------------------------------
+
+    private function Hosts(): array
+    {
+        $hosts = [];
+        foreach (IPS_GetInstanceListByModuleID(self::HM_SOCKET) as $sid) {
+            $h = (string) @IPS_GetProperty($sid, 'Host');
+            if ($h != '') {
+                $hosts[$h] = $sid;
+            }
+        }
+        return $hosts;
+    }
+
+    /** RSSI aller Geraete per ReGa-Skript; null = ReGa nicht erreichbar */
+    private function ReadRega(): ?array
+    {
+        $script = 'string id; foreach(id, dom.GetObject(ID_DEVICES).EnumUsedIDs()) { var d = dom.GetObject(id); var i = dom.GetObject(d.Interface()); if (i) {'
+            . ' string p = i.Name() # "." # d.Address() # ":0."; string a = ""; string b = ""; string c = ""; string t = "0";'
+            . ' var x = dom.GetObject(p # "RSSI_DEVICE"); if (x) { a = x.Value(); t = x.Timestamp().ToInteger(); }'
+            . ' var y = dom.GetObject(p # "RSSI_PEER"); if (y) { b = y.Value(); }'
+            . ' var z = dom.GetObject(p # "DUTY_CYCLE_LEVEL"); if (z) { c = z.Value(); }'
+            . ' WriteLine(d.Address() # "\t" # d.HssType() # "\t" # i.Name() # "\t" # a # "\t" # b # "\t" # c # "\t" # t # "\t" # d.Name()); } }';
+        $out = null;
+        foreach (array_keys($this->Hosts()) as $host) {
+            $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/plain', 'content' => $script, 'timeout' => 15]]);
+            $res = @file_get_contents('http://' . $host . ':8181/tclrega.exe', false, $ctx);
+            if ($res === false) {
+                $this->SendDebug('ReGa', $host . ':8181 nicht erreichbar, nutze Symcon-Variablen', 0);
+                continue;
+            }
+            $out = $out ?? [];
+            $res = substr($res, 0, (int) strpos($res . '<xml>', '<xml>'));
+            foreach (preg_split('/\r?\n/', $res) as $line) {
+                $p = explode("\t", rtrim($line, "\r"));
+                if (count($p) < 7 || $p[0] == '' || strpos($p[0], 'BidCoS') === 0) {
+                    continue;
+                }
+                $out[$p[0]] = [
+                    'type'  => $p[1],
+                    'proto' => stripos($p[2], 'HmIP') !== false ? 'HmIP' : (stripos($p[2], 'Wired') !== false ? 'Wired' : 'BidCos'),
+                    'dev'   => $this->Rssi($p[3]),
+                    'peer'  => $this->Rssi($p[4]),
+                    'dutyLevel' => $p[5] !== '' ? (float) $p[5] : null,
+                    'ts'    => (int) $p[6],
+                    'name'  => $p[7] ?? ''
+                ];
+            }
+        }
+        return $out;
+    }
+
+    /** Fallback: RSSI-Variablen der Homematic-Instanzen in Symcon */
+    private function ReadSymconVariables(): array
+    {
+        $out = [];
+        foreach (IPS_GetInstanceListByModuleID(self::HM_DEVICE) as $iid) {
+            $address = (string) @IPS_GetProperty($iid, 'Address');
+            $sn = explode(':', $address)[0];
+            if ($sn == '') {
+                continue;
+            }
+            $out[$sn] = $out[$sn] ?? ['type' => '', 'proto' => ((int) @IPS_GetProperty($iid, 'Protocol')) == 2 ? 'HmIP' : 'BidCos', 'dev' => null, 'peer' => null, 'dutyLevel' => null, 'ts' => 0, 'name' => ''];
+            foreach (['RSSI_DEVICE' => 'dev', 'RSSI_PEER' => 'peer', 'DUTY_CYCLE_LEVEL' => 'dutyLevel'] as $ident => $k) {
+                $vid = @IPS_GetObjectIDByIdent($ident, $iid);
+                if ($vid) {
+                    $out[$sn][$k] = $k == 'dutyLevel' ? (float) GetValue($vid) : $this->Rssi((string) GetValue($vid));
+                    $out[$sn]['ts'] = max($out[$sn]['ts'], (int) (IPS_GetVariable($vid)['VariableUpdated'] ?? 0));
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** Duty Cycle: BidCos-Funkmodule und Gateways per XML-RPC, HmIP per DUTY_CYCLE_LEVEL */
+    private function ReadDutyCycle(array $devices): array
+    {
+        $out = [];
+        foreach (array_keys($this->Hosts()) as $host) {
+            $body = '<?xml version="1.0"?><methodCall><methodName>listBidcosInterfaces</methodName><params></params></methodCall>';
+            $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/xml', 'content' => $body, 'timeout' => 10]]);
+            $res = @file_get_contents('http://' . $host . ':2001/', false, $ctx);
+            if ($res === false) {
+                continue;
+            }
+            preg_match_all('#<struct>(.*?)</struct>#s', $res, $structs);
+            foreach ($structs[1] as $st) {
+                $f = [];
+                preg_match_all('#<member>\s*<name>([^<]+)</name>\s*<value>\s*(?:<(?:string|i4|int|boolean)>)?([^<]*)#', $st, $m, PREG_SET_ORDER);
+                foreach ($m as $mm) {
+                    $f[trim($mm[1])] = trim($mm[2]);
+                }
+                if (isset($f['DUTY_CYCLE'])) {
+                    $name = (!empty($f['DEFAULT']) && $f['DEFAULT'] !== '0') ? 'CCU (BidCos)' : ((($f['DESCRIPTION'] ?? '') != '') ? $f['DESCRIPTION'] : 'Gateway ' . ($f['ADDRESS'] ?? ''));
+                    $out[] = ['name' => $name, 'value' => (int) $f['DUTY_CYCLE'], 'connected' => ($f['CONNECTED'] ?? '1') !== '0'];
+                }
+            }
+        }
+        foreach ($devices as $sn => $d) {
+            if ($d['dutyLevel'] !== null) {
+                $out[] = ['name' => ($d['name'] ?: $this->Label($sn)) . ' (HmIP)', 'value' => (int) round($d['dutyLevel']), 'connected' => true];
+            }
+        }
+        return $out;
+    }
+
+    /** RSSI-Rohwert -> dBm oder null (0, 1, 65536 und Werte ausserhalb -127..-1 bedeuten "unbekannt") */
+    private function Rssi(string $v): ?int
+    {
+        if ($v === '' || !is_numeric($v)) {
+            return null;
+        }
+        $n = (int) round((float) $v);
+        return ($n <= -1 && $n >= -127) ? $n : null;
+    }
+
+    private function Quality(?int $dev, ?int $peer): string
+    {
+        $vals = array_filter([$dev, $peer], function ($x) {
+            return $x !== null;
+        });
+        if (!$vals) {
+            return 'unknown';
+        }
+        $worst = min($vals);
+        if ($worst < $this->ReadPropertyInteger('LimitBad')) {
+            return 'bad';
+        }
+        return $worst < $this->ReadPropertyInteger('LimitMedium') ? 'medium' : 'good';
+    }
+
+    private function Forward(string $sn, array $d): void
+    {
+        if (!$this->ReadPropertyBoolean('ForwardToLog') || !function_exists('MZC_AddMessage')) {
+            return;
+        }
+        $vals = [];
+        if ($d['dev'] !== null) {
+            $vals[] = 'Gerät ' . $d['dev'] . ' dBm';
+        }
+        if ($d['peer'] !== null) {
+            $vals[] = 'CCU ' . $d['peer'] . ' dBm';
+        }
+        foreach (IPS_GetInstanceListByModuleID(self::CCU_LOG) as $log) {
+            @MZC_AddMessage($log, 'NOTIFY', 'REACH', $this->Label($sn), 'Schlechter Funkempfang (' . implode(', ', $vals) . ') · ' . $sn);
+        }
+    }
+
+    /** Seriennummer -> [Name (Raum), Instanz-ID] aus den Homematic-Instanzen */
+    private function DeviceMap(): array
+    {
+        static $map = null;
+        if ($map === null) {
+            $map = [];
+            foreach (IPS_GetInstanceListByModuleID(self::HM_DEVICE) as $iid) {
+                $address = (string) @IPS_GetProperty($iid, 'Address');
+                $sn = explode(':', $address)[0];
+                $ch = (int) (explode(':', $address)[1] ?? 0);
+                if ($sn != '' && (!isset($map[$sn]) || $map[$sn]['ch'] == 0 || ($ch != 0 && $ch < $map[$sn]['ch']))) {
+                    $p = IPS_GetParent($iid);
+                    $map[$sn] = ['ch' => $ch, 'id' => $iid, 'label' => IPS_GetName($iid) . ($p > 0 ? ' (' . IPS_GetName($p) . ')' : '')];
+                }
+            }
+        }
+        return $map;
+    }
+
+    private function Label(string $sn): string
+    {
+        return $this->DeviceMap()[$sn]['label'] ?? $sn;
+    }
+
+    // ---------------------------------------------------------------------
+
+    private function Render(array $data): void
+    {
+        $vid = $this->ListVariable();
+        $html = $this->Html($data);
+        if ($vid > 0 && GetValue($vid) !== $html) {
+            SetValueString($vid, $html);
+        }
+    }
+
+    private function Html(array $data): string
+    {
+        $css = 'padding:4px 6px;border-bottom:1px solid rgba(128,128,128,.25);vertical-align:middle';
+        $tag = 'font-size:.8em;padding:0 6px;border-radius:8px;border:1px solid rgba(128,128,128,.6);margin-left:4px;opacity:.85';
+        $td = '<td style="' . $css . '">';
+        $bar = function (?int $v) {
+            if ($v === null) {
+                return '<span style="opacity:.55">–</span>';
+            }
+            $c = $v < $this->ReadPropertyInteger('LimitBad') ? '#e53935' : ($v < $this->ReadPropertyInteger('LimitMedium') ? '#f2b705' : '#34a853');
+            $pct = max(5, min(100, (int) round(($v + 100) * 2)));
+            return '<span style="white-space:nowrap">' . $v . ' dBm <span style="display:inline-block;width:50px;height:7px;border-radius:4px;background:rgba(128,128,128,.25);margin-left:4px;vertical-align:middle;overflow:hidden"><i style="display:block;height:100%;width:' . $pct . '%;background:' . $c . '"></i></span></span>';
+        };
+        $count = array_fill_keys(array_keys(self::QUALITY), 0);
+        foreach ($data['devices'] as $d) {
+            $count[$d['quality']]++;
+        }
+        $out = '<div style="font-weight:bold;margin-bottom:6px">Funkqualität Homematic <span style="opacity:.6;font-weight:normal;font-size:.85em">· aktualisiert ' . date('d.m.Y H:i', $data['checked']) . '</span></div>'
+            . '<div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">';
+        $duty = '';
+        foreach ($data['duty'] as $x) {
+            $c = $x['value'] >= 80 ? '#e53935' : ($x['value'] >= 50 ? '#f2b705' : '#34a853');
+            $duty .= '<div style="margin-top:4px;white-space:nowrap">' . htmlspecialchars($x['name']) . ' <span style="display:inline-block;width:120px;height:8px;border-radius:4px;background:rgba(128,128,128,.25);vertical-align:middle;margin:0 6px;overflow:hidden"><i style="display:block;height:100%;width:' . max(2, min(100, $x['value'])) . '%;background:' . $c . '"></i></span>' . $x['value'] . ' %'
+                . (!$x['connected'] ? ' <b style="color:#e53935">getrennt</b>' : '') . '</div>';
+        }
+        $out .= '<div style="flex:1.4;min-width:260px;padding:8px;border-radius:8px;background:rgba(128,128,128,.08)"><b>Duty Cycle</b>' . ($duty ?: '<div style="opacity:.6;margin-top:4px">nicht abfragbar</div>') . '</div>';
+        foreach (['bad', 'medium', 'good'] as $q) {
+            [$l, $c] = self::QUALITY[$q];
+            $out .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $c . '22"><b style="display:block;font-size:1.4em;color:' . $c . '">' . $count[$q] . '</b>' . $l . '</div>';
+        }
+        $out .= '</div>';
+        $map = $this->DeviceMap();
+        $rows = '';
+        $devs = $data['devices'];
+        uksort($devs, function ($a, $b) use ($devs) {
+            $wa = min(array_filter([$devs[$a]['dev'], $devs[$a]['peer'], 0], 'is_int'));
+            $wb = min(array_filter([$devs[$b]['dev'], $devs[$b]['peer'], 0], 'is_int'));
+            return [self::QUALITY[$devs[$a]['quality']][2], $wa] <=> [self::QUALITY[$devs[$b]['quality']][2], $wb];
+        });
+        foreach ($devs as $sn => $d) {
+            if ($d['quality'] == 'unknown' && !$this->ReadPropertyBoolean('ShowUnknown')) {
+                continue;
+            }
+            [$l, $c, $rank] = self::QUALITY[$d['quality']];
+            $worst = min(array_filter([$d['dev'], $d['peer'], 0], function ($x) {
+                return $x !== null;
+            }));
+            $rows .= '<tr>'
+                . '<td style="' . $css . '" data-s="' . ($rank * 1000 + 200 + $worst) . '"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:' . $c . '"></span>' . $l . '</td>'
+                . $td . htmlspecialchars($map[$sn]['label'] ?? ($d['name'] ?: $sn)) . '</td>'
+                . $td . ($map[$sn]['id'] ?? '') . '</td>'
+                . '<td style="' . $css . ';font-family:monospace">' . htmlspecialchars($sn) . '</td>'
+                . $td . htmlspecialchars($d['type'] ?: '?') . '<span style="' . $tag . '">' . $d['proto'] . '</span></td>'
+                . '<td style="' . $css . '" data-s="' . ($d['dev'] ?? '') . '">' . $bar($d['dev']) . '</td>'
+                . '<td style="' . $css . '" data-s="' . ($d['peer'] ?? '') . '">' . $bar($d['peer']) . '</td>'
+                . '<td style="' . $css . '" data-s="' . (int) $d['ts'] . '">' . ($d['ts'] > 0 ? date('d.m.Y H:i', $d['ts']) : '') . '</td>'
+                . '</tr>';
+        }
+        if ($rows == '') {
+            $rows = '<tr><td colspan="8" style="' . $css . ';opacity:.6">Keine Empfangswerte gefunden (ReGa Port 8181 erreichbar?)</td></tr>';
+        }
+        $th = '<tr style="text-align:left;opacity:.7"><th>Qualität</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Empfang Gerät</th><th>Empfang CCU</th><th>Letzte Meldung</th></tr>';
+        return $out . '<table class="mzsort" data-key="rssi' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $rows . '</table>' . Meldezentrale_SortScript();
+    }
+
+    private function ListVariable(): int
+    {
+        if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
+            $this->RegisterVariableString('RadioList', 'Funkqualität Homematic', '~HTMLBox', 30);
+            return $this->GetIDForIdent('RadioList');
+        }
+        $vid = $this->ReadAttributeInteger('ListVariableID');
+        if ($vid > 0 && IPS_VariableExists($vid)) {
+            return $vid;
+        }
+        if (IPS_GetKernelRunlevel() != KR_READY) {
+            return 0;
+        }
+        $this->SetupStructure();
+        return $this->ReadAttributeInteger('ListVariableID');
+    }
+
+    private function SetupStructure(): void
+    {
+        if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
+            return;
+        }
+        $cat = Meldezentrale_FindServiceCategory($this->ReadPropertyInteger('ServiceCategoryID'));
+        if (IPS_GetParent($this->InstanceID) != $cat) {
+            IPS_SetParent($this->InstanceID, $cat);
+        }
+        $vid = Meldezentrale_ListVariable($cat, 'Funk' . $this->InstanceID, 'Funkqualität Homematic', 108);
+        $this->WriteAttributeInteger('ListVariableID', $vid);
+        $this->RegisterReference($vid);
+        $this->UnregisterVariable('RadioList');
+    }
+}

@@ -7,6 +7,8 @@ Professionelles Meldesystem mit zwei getrennten Protokollen:
 | **Meldeprotokoll IP-Symcon** | Alle Logmeldungen von Symcon (Fehler, Warnung, Erfolg, Hinweis, Custom), Instanzen im Fehlerzustand, optional Batterie-Variablen anderer Geräte (Zigbee, Shelly, …) |
 | **Batteriemonitor** | Batterieliste, Wechsel-Historie und Batteriestatistik aller batteriebetriebenen Homematic-Geräte |
 | **Systemprüfung IP-Symcon** | Defekte Objekte: Instanzen im Fehlerzustand oder ohne Modul, fehlerhafte Skripte, Ereignisse/Links mit gelöschtem Ziel, fehlende Profile, Medien ohne Datei |
+| **Funkqualität** | Empfangsstärke (RSSI) aller Homematic-Geräte und Duty Cycle der CCU und Gateways |
+| **Tagesbericht** | Tägliche Zusammenfassung per Push und optional E-Mail |
 | **Meldeprotokoll CCU / RaspberryMatic** | Servicemeldungen der CCU, Wartungskanal aller Homematic-Geräte (LOWBAT, UNREACH, CONFIG_PENDING, SABOTAGE, DUTY_CYCLE, ERROR_…), optional Systemprotokoll (Syslog) der CCU |
 
 Voraussetzung: IP-Symcon **7.1 oder neuer** (für die eigene Kachel).
@@ -112,10 +114,9 @@ Die Liste ist sortierbar und zeigt Seit, Schweregrad, Art, ID, Objekt, Ort und P
 
 ### Updates IP-Symcon
 
-Die Systemprüfung legt zusätzlich die Liste `Updates IP-Symcon` im Ordner Servicemeldungen an (alle 6 Stunden, einstellbar).
+Die Systemprüfung legt zusätzlich die Liste `Updates IP-Symcon` im Ordner Servicemeldungen an (alle 6 Stunden, einstellbar). Sie zeigt nur die Software IP-Symcon selbst; Modul-Updates gibt es im Module Store.
 
 - **IP-Symcon:** Installierte Version und das Update im eingestellten Kanal (Symcon-Befehl `IPS_GetAvailableUpdates`). In der Konfiguration wählst du, welcher Kanal gemeldet wird (wie in Symcon eingestellt, Stable, Beta oder Testing). Andere Kanäle zeigt die Liste zur Info, soweit der Updateserver sie herausgibt.
-- **Module:** Alle zusätzlich installierten Module mit Quelle (Git, Store, lokal), Branch und Version. Git-Module auf GitHub werden gegen den Branch geprüft, den du in der Konfiguration je Modul einträgst (leer = installierter Branch). Andere Git-Server nutzen die Prüfung der Modulverwaltung. Store-Module und manuell kopierte Module lassen sich per Skript nicht prüfen.
 - Neue Updates erscheinen einmal als Hinweis im Meldeprotokoll IP-Symcon.
 
 ```php
@@ -124,6 +125,26 @@ MZY_CheckUpdates($id);                            // Updates sofort prüfen
 $funde = json_decode(MZY_GetFindings($id), true); // aktuelle Funde
 MZY_Ignore($id, 12345);  MZY_Unignore($id, 12345);
 ```
+
+## Funkqualität
+
+Eigene Instanz **Funkqualitaet** (Präfix `MZR_`), Liste `Funkqualität Homematic` im Ordner Servicemeldungen.
+
+- Empfang je Gerät in beide Richtungen: *Empfang Gerät* (RSSI_DEVICE, wie gut das Gerät die CCU hört) und *Empfang CCU* (RSSI_PEER). Gelesen über ReGa (Port 8181), sonst aus den RSSI-Variablen der Homematic-Instanzen.
+- Ampel: gut, mäßig (schlechter als −80 dBm), schlecht (schlechter als −90 dBm). Grenzen einstellbar. BidCos-Geräte liefern nicht immer beide Werte (dann „–“).
+- Duty Cycle der CCU (BidCos per XML-RPC, HmIP per DUTY_CYCLE_LEVEL) und der LAN-Gateways.
+- Ist ein Gerät mehrere Prüfungen hintereinander schlecht, kommt ein Hinweis ins Meldeprotokoll CCU (abschaltbar).
+- `MZR_Update($id)`, `MZR_GetQuality($id)`.
+
+## Tagesbericht
+
+Eigene Instanz **Tagesbericht** (Präfix `MZT_`). Einmal täglich zur eingestellten Uhrzeit (Standard 8:00):
+
+- Push-Nachricht mit den Zahlen über die gewählte Visualisierung.
+- Optional E-Mail mit allen Details über eine SMTP-Instanz (Empfänger wie in der SMTP-Instanz oder eigener).
+- Inhalt je Abschnitt schaltbar: aktive Störungen, Batterien, Firmware- und Symcon-Updates, Systemprüfung, Funk. Optional nur senden, wenn es etwas gibt.
+- Der letzte Bericht steht als Variable `Tagesbericht` im Ordner Servicemeldungen.
+- `MZT_Send($id)` sendet sofort, `MZT_Preview($id)` aktualisiert nur die Variable, `MZT_GetReport($id)` liefert den Text.
 
 ## Befehle für Skripte
 

@@ -79,6 +79,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $this->RegisterPropertyString('SyslogAllowedIP', '');
 
         $this->RegisterAttributeString('WatchedVariables', '[]');
+        $this->RegisterAttributeBoolean('StrictCleanup', false);
         $this->RegisterTimer('Poll', 0, 'MZC_UpdateServiceMessages($_IPS[\'TARGET\']);');
 
         // Firmware-Updates
@@ -212,7 +213,11 @@ class MeldeprotokollCCU extends MeldezentraleBase
                     }
                     $this->RegisterMessage($vid, VM_UPDATE);
                     $watched[] = $vid;
-                    $this->HandleMaintenanceVariable($vid, GetValue($vid));
+                    // aktueller Wert wird NICHT als Stoerung uebernommen: Variablen koennen veraltet sein.
+                    // Massgeblich sind die Servicemeldungen der CCU; Variablen melden nur Aenderungen sofort.
+                    if (!$this->ReadPropertyBoolean('UseServiceMessages')) {
+                        $this->HandleMaintenanceVariable($vid, GetValue($vid));
+                    }
                 }
             }
         }
@@ -254,18 +259,20 @@ class MeldeprotokollCCU extends MeldezentraleBase
                 $this->RaiseCode($serial, (string) $m['Address'], $code, $m['Value']);
             }
         }
-        // Verschwundene Servicemeldungen beenden (nur wenn alle Sockets gelesen werden konnten)
+        // Aktiv ist genau das, was die CCU als Servicemeldung fuehrt: alles andere beenden
+        // (nur wenn alle Sockets gelesen werden konnten)
         if (!$failed) {
+            // einmalige Bereinigung nach dem Update auf 1.13.1: alte Altlasten still entfernen
+            $silent = !$this->ReadAttributeBoolean('StrictCleanup');
             foreach ($this->ActiveKeys('HM:') as $key) {
                 if (isset($current[$key])) {
                     continue;
                 }
-                // Wird die Meldung noch von einer Wartungsvariable gehalten? Dann nicht beenden.
-                if ($this->HeldByVariable($key)) {
-                    continue;
-                }
                 $code = substr($key, strrpos($key, ':') + 1);
-                $this->ClearActive($key, self::CODES[$code][3] ?? 'Servicemeldung behoben');
+                $this->ClearActive($key, $silent ? '' : (self::CODES[$code][3] ?? 'Servicemeldung behoben'));
+            }
+            if ($silent) {
+                $this->WriteAttributeBoolean('StrictCleanup', true);
             }
             if ($this->GetStatus() != 102) {
                 $this->SetStatus(102);
@@ -548,7 +555,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
                     }
                     $old = $data['devices'][$addr] ?? null;
                     $since = ($old && $old['state'] != 'current' && ($old['avail'] ?? '') == $avail) ? ($old['since'] ?? $now) : $now;
-                    $devices[$addr] = ['type' => (string) $d['TYPE'], 'proto' => $proto, 'fw' => $fw, 'avail' => $avail, 'state' => $state, 'since' => $state == 'current' ? 0 : $since];
+                    $devices[$addr] = ['label' => $this->DeviceLabel($addr), 'type' => (string) $d['TYPE'], 'proto' => $proto, 'fw' => $fw, 'avail' => $avail, 'state' => $state, 'since' => $state == 'current' ? 0 : $since];
                     // neues Update einmal ins Protokoll
                     if ($state != 'current' && (!$old || $old['state'] == 'current' || ($old['avail'] ?? '') != $avail)) {
                         $this->AddEntry('NOTIFY', 'MAINTENANCE', $this->DeviceLabel($addr), 'Firmware-Update verfügbar: ' . $fw . ' → ' . ($avail ?: 'neu'), 'FW:' . $addr . ':' . $avail, 'event', null, $this->DeviceInstanceID($addr), $addr);

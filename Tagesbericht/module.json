@@ -1,0 +1,11 @@
+{
+    "id": "{19591947-74AD-4F41-960A-68F9D1BABC76}",
+    "name": "Tagesbericht",
+    "type": 3,
+    "vendor": "Meldezentrale",
+    "aliases": ["Tagesbericht Meldezentrale"],
+    "parentRequirements": [],
+    "childRequirements": [],
+    "implemented": [],
+    "prefix": "MZT"
+}

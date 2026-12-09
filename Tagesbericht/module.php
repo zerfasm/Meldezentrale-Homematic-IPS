@@ -1,0 +1,455 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../libs/Structure.php';
+
+/**
+ * Tagesbericht der Meldezentrale
+ *
+ * Einmal taeglich zur eingestellten Uhrzeit: Push-Nachricht mit den Zahlen, optional E-Mail mit Details.
+ * Sammelt aus allen Instanzen der Meldezentrale: aktive Stoerungen, Batterien, Firmware- und Symcon-Updates,
+ * Funde der Systempruefung und Geraete mit schlechtem Funk. Der letzte Bericht steht als Variable im Ordner Servicemeldungen.
+ */
+class Tagesbericht extends IPSModule
+{
+    private const MOD = [
+        'MZS' => '{2981929E-BBF8-489C-B1CC-B9063CF10CF4}',
+        'MZC' => '{820A68C6-07FF-4671-9421-2FD3B8B427F0}',
+        'MZB' => '{275B0407-7363-43DE-81D0-46F7DB84F3DC}',
+        'MZY' => '{60FF735D-B67E-462C-B24B-EB0A517FFB52}',
+        'MZR' => '{5CC69B86-3A85-4102-A1AF-07A9CEFA4C4D}'
+    ];
+    private const SMTP = '{375EAF21-35EF-4BC4-83B3-C780FD8BD88A}';
+    private const SEV = ['ERROR' => ['Fehler', '#e53935'], 'WARNING' => ['Warnung', '#f2b705'], 'NOTIFY' => ['Hinweis', '#f08c2b'], 'SUCCESS' => ['Behoben', '#34a853'], 'CUSTOM' => ['Eigene', '#00a896']];
+
+    public function Create()
+    {
+        parent::Create();
+        $this->RegisterPropertyInteger('Hour', 8);
+        $this->RegisterPropertyInteger('Minute', 0);
+        $this->RegisterPropertyBoolean('OnlyIfAny', false);
+        foreach (['Faults', 'Batteries', 'Updates', 'System', 'Radio'] as $s) {
+            $this->RegisterPropertyBoolean('Sec_' . $s, true);
+        }
+        $this->RegisterPropertyInteger('PushVisuID', 0);
+        $this->RegisterPropertyInteger('PushTargetID', 0);
+        $this->RegisterPropertyInteger('MailID', 0);
+        $this->RegisterPropertyString('MailTo', '');
+        $this->RegisterPropertyBoolean('UseServiceCategory', true);
+        $this->RegisterPropertyInteger('ServiceCategoryID', 0);
+        $this->RegisterAttributeInteger('ListVariableID', 0);
+        $this->RegisterAttributeInteger('LastSent', 0);
+        $this->RegisterTimer('Report', 0, 'MZT_Run($_IPS[\'TARGET\']);');
+    }
+
+    public function ApplyChanges()
+    {
+        parent::ApplyChanges();
+        $this->RegisterMessage(0, IPS_KERNELMESSAGE);
+        if (IPS_GetKernelRunlevel() == KR_READY) {
+            $this->Start();
+        }
+    }
+
+    public function MessageSink($TimeStamp, $SenderID, $Message, $Data)
+    {
+        if ($Message == IPS_KERNELMESSAGE && $Data[0] == KR_READY) {
+            $this->Start();
+        }
+    }
+
+    public function GetConfigurationForm()
+    {
+        return json_encode([
+            'elements' => [
+                ['type' => 'RowLayout', 'items' => [
+                    ['type' => 'NumberSpinner', 'name' => 'Hour', 'caption' => 'Uhrzeit Stunde', 'minimum' => 0, 'maximum' => 23],
+                    ['type' => 'NumberSpinner', 'name' => 'Minute', 'caption' => 'Minute', 'minimum' => 0, 'maximum' => 59]
+                ]],
+                ['type' => 'CheckBox', 'name' => 'OnlyIfAny', 'caption' => 'Nur senden, wenn es etwas gibt'],
+                ['type' => 'ExpansionPanel', 'caption' => 'Inhalt', 'items' => [
+                    ['type' => 'CheckBox', 'name' => 'Sec_Faults', 'caption' => 'Aktive Störungen (Meldeprotokolle CCU und IP-Symcon)'],
+                    ['type' => 'CheckBox', 'name' => 'Sec_Batteries', 'caption' => 'Batterien schwach / beobachten'],
+                    ['type' => 'CheckBox', 'name' => 'Sec_Updates', 'caption' => 'Firmware-Updates und IP-Symcon-Update'],
+                    ['type' => 'CheckBox', 'name' => 'Sec_System', 'caption' => 'Funde der Systemprüfung'],
+                    ['type' => 'CheckBox', 'name' => 'Sec_Radio', 'caption' => 'Geräte mit schlechtem Funkempfang']
+                ]],
+                ['type' => 'ExpansionPanel', 'caption' => 'Push', 'items' => [
+                    ['type' => 'SelectInstance', 'name' => 'PushVisuID', 'caption' => 'Visualisierung (Kachel-Visu oder WebFront, leer = kein Push)'],
+                    ['type' => 'SelectObject', 'name' => 'PushTargetID', 'caption' => 'Ziel beim Antippen (optional, z. B. die Variable Tagesbericht)']
+                ]],
+                ['type' => 'ExpansionPanel', 'caption' => 'E-Mail (optional)', 'items' => [
+                    ['type' => 'SelectModule', 'name' => 'MailID', 'caption' => 'SMTP-Instanz (leer = keine E-Mail)', 'moduleID' => self::SMTP],
+                    ['type' => 'ValidationTextBox', 'name' => 'MailTo', 'caption' => 'Empfänger (leer = wie in der SMTP-Instanz)']
+                ]],
+                ['type' => 'ExpansionPanel', 'caption' => 'Ablage im Objektbaum', 'items' => [
+                    ['type' => 'CheckBox', 'name' => 'UseServiceCategory', 'caption' => 'In den Ordner "Servicemeldungen" legen, Bericht als eigene Variable dort'],
+                    ['type' => 'SelectCategory', 'name' => 'ServiceCategoryID', 'caption' => 'Ordner (leer = "Servicemeldungen")']
+                ]]
+            ],
+            'actions' => [
+                ['type' => 'Button', 'caption' => 'Jetzt senden', 'onClick' => 'MZT_Send($id); echo "Gesendet.";'],
+                ['type' => 'Button', 'caption' => 'Nur Vorschau erzeugen (ohne Senden)', 'onClick' => 'MZT_Preview($id); echo "Variable Tagesbericht aktualisiert.";']
+            ],
+            'status' => []
+        ]);
+    }
+
+    private function Start(): void
+    {
+        $this->SetupStructure();
+        $this->Schedule();
+        $this->Preview();
+        $this->SetStatus(102);
+    }
+
+    /** Timer auf die naechste eingestellte Uhrzeit setzen */
+    private function Schedule(): void
+    {
+        $now = time();
+        $next = mktime($this->ReadPropertyInteger('Hour'), $this->ReadPropertyInteger('Minute'), 0);
+        if ($next <= $now + 5) {
+            $next = strtotime('+1 day', $next);
+        }
+        $this->SetTimerInterval('Report', ($next - $now) * 1000);
+    }
+
+    /** Vom Timer: senden und neu planen */
+    public function Run()
+    {
+        $this->Schedule();
+        $r = $this->Collect();
+        if ($this->ReadPropertyBoolean('OnlyIfAny') && $r['total'] == 0) {
+            $this->WriteHtml($r);
+            return;
+        }
+        $this->Deliver($r);
+    }
+
+    /** Bericht sofort senden (unabhaengig von "Nur senden, wenn es etwas gibt") */
+    public function Send()
+    {
+        $this->Deliver($this->Collect());
+    }
+
+    /** Nur die Variable Tagesbericht aktualisieren */
+    public function Preview()
+    {
+        $this->WriteHtml($this->Collect());
+    }
+
+    /** Bericht als Text */
+    public function GetReport()
+    {
+        return $this->Text($this->Collect());
+    }
+
+    // ---------------------------------------------------------------------
+    // Daten sammeln
+    // ---------------------------------------------------------------------
+
+    private function Call(string $prefix, string $fn, ...$args)
+    {
+        $out = [];
+        $f = $prefix . '_' . $fn;
+        if (!function_exists($f)) {
+            return $out;
+        }
+        foreach (IPS_GetInstanceListByModuleID(self::MOD[$prefix]) as $id) {
+            try {
+                $out[$id] = json_decode((string) $f($id, ...$args), true);
+            } catch (Throwable $e) {
+                $this->SendDebug($f, $e->getMessage(), 0);
+            }
+        }
+        return $out;
+    }
+
+    private function Collect(): array
+    {
+        $r = ['faults' => [], 'batteries' => [], 'firmware' => [], 'kernel' => null, 'system' => [], 'radio' => [], 'counts' => []];
+        if ($this->ReadPropertyBoolean('Sec_Faults')) {
+            foreach (['MZC' => 'CCU', 'MZS' => 'IP-Symcon'] as $p => $label) {
+                foreach ($this->Call($p, 'GetActive') as $list) {
+                    foreach ($list ?: [] as $a) {
+                        $a['log'] = $label;
+                        $r['faults'][] = $a;
+                    }
+                }
+            }
+            usort($r['faults'], function ($a, $b) {
+                $o = ['ERROR' => 0, 'WARNING' => 1, 'NOTIFY' => 2, 'CUSTOM' => 3, 'SUCCESS' => 4];
+                return [$o[$a['sev']] ?? 9, $a['ts']] <=> [$o[$b['sev']] ?? 9, $b['ts']];
+            });
+        }
+        if ($this->ReadPropertyBoolean('Sec_Batteries')) {
+            foreach ($this->Call('MZB', 'GetBatteries') as $list) {
+                foreach ($list ?: [] as $b) {
+                    if (in_array($b['state'], ['low', 'watch'])) {
+                        $r['batteries'][] = $b;
+                    }
+                }
+            }
+            usort($r['batteries'], function ($a, $b) {
+                return [$a['state'] == 'low' ? 0 : 1, $a['voltage'] ?? 0] <=> [$b['state'] == 'low' ? 0 : 1, $b['voltage'] ?? 0];
+            });
+        }
+        if ($this->ReadPropertyBoolean('Sec_Updates')) {
+            foreach ($this->Call('MZC', 'GetFirmware') as $fw) {
+                foreach ($fw['devices'] ?? [] as $addr => $d) {
+                    if ($d['state'] != 'current') {
+                        $d['addr'] = $addr;
+                        $r['firmware'][] = $d;
+                    }
+                }
+                if (!empty($fw['ccu']['installed']) && !empty($fw['ccu']['latest']) && version_compare($fw['ccu']['latest'], $fw['ccu']['installed'], '>')) {
+                    $r['ccu'] = $fw['ccu'];
+                }
+            }
+            foreach ($this->Call('MZY', 'GetUpdates') as $u) {
+                if (!empty($u['kernel']['update'])) {
+                    $r['kernel'] = $u['kernel'];
+                }
+            }
+        }
+        if ($this->ReadPropertyBoolean('Sec_System')) {
+            foreach ($this->Call('MZY', 'GetFindings') as $list) {
+                foreach ($list ?: [] as $f) {
+                    $r['system'][] = $f;
+                }
+            }
+        }
+        if ($this->ReadPropertyBoolean('Sec_Radio')) {
+            foreach ($this->Call('MZR', 'GetQuality') as $q) {
+                foreach ($q['devices'] ?? [] as $sn => $d) {
+                    if (($d['quality'] ?? '') == 'bad') {
+                        $d['sn'] = $sn;
+                        $r['radio'][] = $d;
+                    }
+                }
+                foreach ($q['duty'] ?? [] as $x) {
+                    if ($x['value'] >= 80) {
+                        $r['duty'][] = $x;
+                    }
+                }
+            }
+        }
+        $nUpd = count($r['firmware']) + ($r['kernel'] ? 1 : 0) + (!empty($r['ccu']) ? 1 : 0);
+        $r['counts'] = [
+            'faults'    => count($r['faults']),
+            'errors'    => count(array_filter($r['faults'], function ($a) {
+                return $a['sev'] == 'ERROR';
+            })),
+            'batteries' => count(array_filter($r['batteries'], function ($b) {
+                return $b['state'] == 'low';
+            })),
+            'watch'     => count(array_filter($r['batteries'], function ($b) {
+                return $b['state'] == 'watch';
+            })),
+            'updates'   => $nUpd,
+            'system'    => count($r['system']),
+            'radio'     => count($r['radio']) + count($r['duty'] ?? [])
+        ];
+        $r['total'] = $r['counts']['faults'] + $r['counts']['batteries'] + $r['counts']['updates'] + $r['counts']['system'] + $r['counts']['radio'];
+        $r['ts'] = time();
+        return $r;
+    }
+
+    // ---------------------------------------------------------------------
+    // Ausgabe
+    // ---------------------------------------------------------------------
+
+    private function Summary(array $r): string
+    {
+        $c = $r['counts'];
+        if ($r['total'] == 0 && $c['watch'] == 0) {
+            return 'Alles in Ordnung ✓';
+        }
+        $p = [];
+        if ($c['faults']) {
+            $p[] = $c['faults'] . ' Störung' . ($c['faults'] > 1 ? 'en' : '') . ($c['errors'] ? ' (' . $c['errors'] . ' Fehler)' : '');
+        }
+        if ($c['batteries']) {
+            $p[] = $c['batteries'] . ' Batterie' . ($c['batteries'] > 1 ? 'n' : '') . ' schwach';
+        }
+        if ($c['watch']) {
+            $p[] = $c['watch'] . ' beobachten';
+        }
+        if ($c['updates']) {
+            $p[] = $c['updates'] . ' Update' . ($c['updates'] > 1 ? 's' : '');
+        }
+        if ($c['system']) {
+            $p[] = $c['system'] . ' defekte Objekte';
+        }
+        if ($c['radio']) {
+            $p[] = $c['radio'] . '× Funk schlecht';
+        }
+        return implode(' · ', $p);
+    }
+
+    /** Abschnitte als [Titel, [Zeilen]] (Zeilen als reiner Text) */
+    private function Sections(array $r): array
+    {
+        $s = [];
+        if ($this->ReadPropertyBoolean('Sec_Faults')) {
+            $l = [];
+            foreach ($r['faults'] as $a) {
+                $l[] = [self::SEV[$a['sev']][0] ?? $a['sev'], $a['source'] . (!empty($a['oid']) ? ' (' . $a['oid'] . ')' : '') . ' · ' . $a['text'] . ' · seit ' . date('d.m. H:i', (int) $a['ts']) . ' · ' . $a['log'], self::SEV[$a['sev']][1] ?? '#888'];
+            }
+            $s[] = ['Aktive Störungen', $l];
+        }
+        if ($this->ReadPropertyBoolean('Sec_Batteries')) {
+            $l = [];
+            foreach ($r['batteries'] as $b) {
+                $l[] = [$b['state'] == 'low' ? 'schwach' : 'beobachten', $b['label'] . ($b['battery'] != '' ? ' · ' . $b['battery'] : '') . ' · ' . ($b['voltage'] !== null ? number_format((float) $b['voltage'], 2, ',', '') . ' V' : 'LOWBAT') . ($b['forecast'] ?? '' ? ' · Rest ' . $b['forecast'] : ''), $b['state'] == 'low' ? '#e53935' : '#f2b705'];
+            }
+            $s[] = ['Batterien', $l];
+        }
+        if ($this->ReadPropertyBoolean('Sec_Updates')) {
+            $l = [];
+            if ($r['kernel']) {
+                $l[] = ['IP-Symcon', $r['kernel']['update']['label'] . ' im Kanal ' . ucfirst((string) $r['kernel']['channel']) . ' (installiert ' . $r['kernel']['version'] . ')', '#f08c2b'];
+            }
+            if (!empty($r['ccu'])) {
+                $l[] = ['OpenCCU', $r['ccu']['installed'] . ' → ' . $r['ccu']['latest'], '#f08c2b'];
+            }
+            foreach ($r['firmware'] as $d) {
+                $l[] = ['Firmware', ($d['label'] ?? $d['addr']) . ' (' . $d['type'] . ') ' . $d['fw'] . ' → ' . ($d['avail'] ?: '?'), '#f08c2b'];
+            }
+            $s[] = ['Updates', $l];
+        }
+        if ($this->ReadPropertyBoolean('Sec_System')) {
+            $l = [];
+            foreach ($r['system'] as $f) {
+                $l[] = [self::SEV[$f['sev']][0] ?? '', $f['id'] . ' ' . (IPS_ObjectExists((int) $f['id']) ? IPS_GetName((int) $f['id']) : '') . ' · ' . $f['text'], self::SEV[$f['sev']][1] ?? '#888'];
+            }
+            $s[] = ['Systemprüfung', $l];
+        }
+        if ($this->ReadPropertyBoolean('Sec_Radio')) {
+            $l = [];
+            foreach ($r['radio'] as $d) {
+                $v = [];
+                if ($d['dev'] !== null) {
+                    $v[] = 'Gerät ' . $d['dev'] . ' dBm';
+                }
+                if ($d['peer'] !== null) {
+                    $v[] = 'CCU ' . $d['peer'] . ' dBm';
+                }
+                $l[] = ['schlecht', ($d['name'] ?: $d['sn']) . ' · ' . implode(', ', $v), '#e53935'];
+            }
+            foreach ($r['duty'] ?? [] as $x) {
+                $l[] = ['Duty Cycle', $x['name'] . ' ' . $x['value'] . ' %', '#e53935'];
+            }
+            $s[] = ['Funk', $l];
+        }
+        return $s;
+    }
+
+    private function Text(array $r): string
+    {
+        $t = 'Tagesbericht ' . date('d.m.Y, H:i', $r['ts']) . "\n" . $this->Summary($r) . "\n";
+        foreach ($this->Sections($r) as [$title, $lines]) {
+            $t .= "\n" . $title . "\n";
+            if (!$lines) {
+                $t .= "  – nichts –\n";
+            }
+            foreach ($lines as $l) {
+                $t .= '  • ' . $l[0] . ': ' . $l[1] . "\n";
+            }
+        }
+        return $t;
+    }
+
+    private function Html(array $r): string
+    {
+        $c = $r['counts'];
+        $out = '<div style="font-weight:bold;margin-bottom:6px">Tagesbericht ' . date('d.m.Y, H:i', $r['ts']) . '</div><div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">';
+        foreach ([[$c['faults'], 'Störungen', '#e53935'], [$c['batteries'], 'Batterien schwach', '#f2b705'], [$c['updates'], 'Updates', '#f08c2b'], [$c['system'], 'defekte Objekte', '#e53935'], [$c['radio'], 'Funk schlecht', '#e53935']] as [$n, $l, $col]) {
+            $col = $n > 0 ? $col : '#34a853';
+            $out .= '<div style="flex:1;min-width:110px;padding:6px;border-radius:8px;text-align:center;background:' . $col . '22"><b style="display:block;font-size:1.3em;color:' . $col . '">' . $n . '</b>' . $l . '</div>';
+        }
+        $out .= '</div>';
+        foreach ($this->Sections($r) as [$title, $lines]) {
+            $out .= '<b>' . $title . '</b><ul style="margin:4px 0 10px">';
+            if (!$lines) {
+                $out .= '<li style="opacity:.6">nichts</li>';
+            }
+            foreach ($lines as $l) {
+                $out .= '<li><span style="color:' . $l[2] . '">' . htmlspecialchars($l[0]) . '</span> · ' . htmlspecialchars($l[1]) . '</li>';
+            }
+            $out .= '</ul>';
+        }
+        $sent = $this->ReadAttributeInteger('LastSent');
+        return $out . '<div style="opacity:.6;font-size:.85em">Zuletzt gesendet: ' . ($sent ? date('d.m.Y H:i', $sent) : '–') . '</div>';
+    }
+
+    private function WriteHtml(array $r): void
+    {
+        $vid = $this->ListVariable();
+        $html = $this->Html($r);
+        if ($vid > 0 && GetValue($vid) !== $html) {
+            SetValueString($vid, $html);
+        }
+    }
+
+    private function Deliver(array $r): void
+    {
+        $this->WriteAttributeInteger('LastSent', time());
+        $this->WriteHtml($r);
+        $title = 'Tagesbericht ' . date('d.m.Y', $r['ts']);
+        $body = $this->Summary($r);
+        $visu = $this->ReadPropertyInteger('PushVisuID');
+        if ($visu > 0 && IPS_InstanceExists($visu)) {
+            $target = $this->ReadPropertyInteger('PushTargetID');
+            if (function_exists('VISU_PostNotification')) {
+                @VISU_PostNotification($visu, $title, $body, $r['counts']['errors'] ? 'Warning' : 'Info', $target > 0 ? $target : ($this->ListVariable() ?: $this->InstanceID));
+            } elseif (function_exists('WFC_PushNotification')) {
+                @WFC_PushNotification($visu, $title, mb_substr($body, 0, 256), '', $target);
+            }
+        }
+        $mail = $this->ReadPropertyInteger('MailID');
+        if ($mail > 0 && IPS_InstanceExists($mail)) {
+            $subject = 'Meldezentrale – Tagesbericht ' . date('d.m.Y', $r['ts']) . ($r['total'] ? ' (' . $this->Summary($r) . ')' : '');
+            $to = trim($this->ReadPropertyString('MailTo'));
+            $text = $this->Text($r);
+            if ($to != '' && function_exists('SMTP_SendMailEx')) {
+                @SMTP_SendMailEx($mail, $to, $subject, $text);
+            } elseif (function_exists('SMTP_SendMail')) {
+                @SMTP_SendMail($mail, $subject, $text);
+            }
+        }
+    }
+
+    private function ListVariable(): int
+    {
+        if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
+            $this->RegisterVariableString('Report', 'Tagesbericht', '~HTMLBox', 10);
+            return $this->GetIDForIdent('Report');
+        }
+        $vid = $this->ReadAttributeInteger('ListVariableID');
+        if ($vid > 0 && IPS_VariableExists($vid)) {
+            return $vid;
+        }
+        if (IPS_GetKernelRunlevel() != KR_READY) {
+            return 0;
+        }
+        $this->SetupStructure();
+        return $this->ReadAttributeInteger('ListVariableID');
+    }
+
+    private function SetupStructure(): void
+    {
+        if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
+            return;
+        }
+        $cat = Meldezentrale_FindServiceCategory($this->ReadPropertyInteger('ServiceCategoryID'));
+        if (IPS_GetParent($this->InstanceID) != $cat) {
+            IPS_SetParent($this->InstanceID, $cat);
+        }
+        $vid = Meldezentrale_ListVariable($cat, 'Tagesbericht' . $this->InstanceID, 'Tagesbericht', 90);
+        $this->WriteAttributeInteger('ListVariableID', $vid);
+        $this->RegisterReference($vid);
+        $this->UnregisterVariable('Report');
+    }
+}

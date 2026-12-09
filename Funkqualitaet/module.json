@@ -1,0 +1,11 @@
+{
+    "id": "{5CC69B86-3A85-4102-A1AF-07A9CEFA4C4D}",
+    "name": "Funkqualitaet",
+    "type": 3,
+    "vendor": "Meldezentrale",
+    "aliases": ["Funkqualität Homematic"],
+    "parentRequirements": [],
+    "childRequirements": [],
+    "implemented": [],
+    "prefix": "MZR"
+}

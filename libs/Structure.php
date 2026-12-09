@@ -48,3 +48,20 @@ if (!function_exists('Meldezentrale_SortScript')) {
             . '})();</script>';
     }
 }
+
+/** HTML-Variable im Ordner anlegen bzw. finden */
+if (!function_exists('Meldezentrale_ListVariable')) {
+    function Meldezentrale_ListVariable(int $cat, string $ident, string $name, int $pos): int
+    {
+        $vid = @IPS_GetObjectIDByIdent($ident, $cat);
+        if (!$vid) {
+            $vid = IPS_CreateVariable(3);
+            IPS_SetParent($vid, $cat);
+            IPS_SetIdent($vid, $ident);
+            IPS_SetName($vid, $name);
+            IPS_SetVariableCustomProfile($vid, '~HTMLBox');
+            IPS_SetPosition($vid, $pos);
+        }
+        return $vid;
+    }
+}
