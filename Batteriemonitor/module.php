@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/../libs/Structure.php';
+
 /**
  * Batteriemonitor fuer Homematic (BidCos und HmIP)
  *
@@ -111,15 +113,49 @@ class Batteriemonitor extends IPSModule
 
     public function GetConfigurationForm()
     {
+        // automatisch erkannte Geraete zur Kontrolle anzeigen
+        $values = [];
+        $missing = 0;
+        foreach ($this->Devices() as $serial => $d) {
+            $bat = $this->BatteryFor($serial, $d['type']);
+            if ($bat == '') {
+                $missing++;
+            }
+            $values[] = [
+                'Serial'  => $serial,
+                'Device'  => $d['label'],
+                'Type'    => $d['type'] != '' ? $d['type'] : '? (nicht erkannt)',
+                'Battery' => $bat != '' ? $bat : '– bitte unten nachtragen',
+                'Voltage' => $d['voltageVar'] > 0 ? 'ja' : 'nur LOWBAT',
+                'rowColor'=> $bat == '' ? '#FFF3C4' : ''
+            ];
+        }
+        $detected = [
+            'type'    => 'ExpansionPanel',
+            'caption' => 'Automatisch erkannte Batteriegeräte: ' . count($values) . ($missing > 0 ? ', davon ' . $missing . ' ohne Batterietyp' : ''),
+            'items'   => [[
+                'type'     => 'List',
+                'rowCount' => 12,
+                'columns'  => [
+                    ['caption' => 'Seriennr.', 'name' => 'Serial', 'width' => '170px'],
+                    ['caption' => 'Gerät', 'name' => 'Device', 'width' => 'auto'],
+                    ['caption' => 'Typ', 'name' => 'Type', 'width' => '180px'],
+                    ['caption' => 'Batterie', 'name' => 'Battery', 'width' => '200px'],
+                    ['caption' => 'Spannung', 'name' => 'Voltage', 'width' => '110px']
+                ],
+                'values'   => $values
+            ]]
+        ];
         return json_encode([
             'elements' => [
                 ['type' => 'Label', 'caption' => 'Überwacht die Batterien aller Homematic-Geräte (BidCos und HmIP).'],
                 ['type' => 'NumberSpinner', 'name' => 'JumpThreshold', 'caption' => 'Wechsel erkennen bei Spannungsanstieg ab', 'suffix' => 'V', 'digits' => 2],
                 ['type' => 'NumberSpinner', 'name' => 'TrendDays', 'caption' => 'Zeitraum für den Spannungstrend', 'suffix' => 'Tage', 'minimum' => 7],
                 ['type' => 'CheckBox', 'name' => 'EnableArchive', 'caption' => 'Archivierung der Spannungs-Variablen automatisch einschalten (nötig für Trend und Prognose)'],
+                $detected,
                 [
                     'type'    => 'ExpansionPanel',
-                    'caption' => 'Batterie je Gerät (ergänzt oder überschreibt die eingebaute Tabelle)',
+                    'caption' => 'Fehlende Batterietypen nachtragen (nur nötig, wenn oben etwas fehlt)',
                     'items'   => [[
                         'type'     => 'List',
                         'name'     => 'BatteryOverrides',
@@ -422,7 +458,8 @@ class Batteriemonitor extends IPSModule
             $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/plain', 'content' => $script, 'timeout' => 10]]);
             $res = @file_get_contents('http://' . $host . ':8181/tclrega.exe', false, $ctx);
             if ($res === false) {
-                $this->SendDebug('Gerätetypen', 'CCU ' . $host . ' nicht erreichbar (Port 8181)', 0);
+                $this->SendDebug('Gerätetypen', 'ReGa auf ' . $host . ':8181 nicht erreichbar, versuche XML-RPC', 0);
+                $this->LoadTypesXmlRpc($host, $types);
                 continue;
             }
             $res = substr($res, 0, (int) strpos($res . '<xml>', '<xml>'));
@@ -434,6 +471,51 @@ class Batteriemonitor extends IPSModule
             }
         }
         $this->WriteAttributeString('DeviceTypes', json_encode($types));
+    }
+
+    /** Fallback: listDevices per XML-RPC (BidCos-RF 2001, HmIP 2010, BidCos-Wired 2000) */
+    private function LoadTypesXmlRpc(string $host, array &$types): void
+    {
+        $body = '<?xml version="1.0"?><methodCall><methodName>listDevices</methodName><params></params></methodCall>';
+        foreach ([2001, 2010, 2000] as $port) {
+            $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/xml', 'content' => $body, 'timeout' => 10]]);
+            $res = @file_get_contents('http://' . $host . ':' . $port . '/', false, $ctx);
+            if ($res === false) {
+                continue;
+            }
+            preg_match_all('#<struct>(.*?)</struct>#s', $res, $structs);
+            foreach ($structs[1] as $st) {
+                if (preg_match('#<name>ADDRESS</name>\s*<value>(?:<string>)?([^<]+)#', $st, $a) && preg_match('#<name>TYPE</name>\s*<value>(?:<string>)?([^<]+)#', $st, $t)) {
+                    if (strpos($a[1], ':') === false) {
+                        $types[trim($a[1])] = trim($t[1]);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Eingebaute Batterietabelle (libs/batteries.json, ergaenzt durch BATTERY_TABLE) */
+    private function BatteryTable(): array
+    {
+        static $table = null;
+        if ($table === null) {
+            $table = json_decode((string) @file_get_contents(__DIR__ . '/../libs/batteries.json'), true) ?: [];
+            $table = array_change_key_case(self::BATTERY_TABLE + $table, CASE_UPPER);
+        }
+        return $table;
+    }
+
+    /** Batterie automatisch: Tabelle nach Geraetetyp, sonst Typ im Instanznamen suchen */
+    private function AutoBattery(string $type, string $label): string
+    {
+        $table = $this->BatteryTable();
+        if ($type != '' && isset($table[strtoupper($type)])) {
+            return $table[strtoupper($type)];
+        }
+        if (preg_match('/\b(HM[\w-]+|HmIP[\w-]+|ELV-SH[\w-]+)/i', $label, $m) && isset($table[strtoupper($m[1])])) {
+            return $table[strtoupper($m[1])];
+        }
+        return '';
     }
 
     private function BatteryFor(string $serial, string $type): string
@@ -449,7 +531,8 @@ class Batteriemonitor extends IPSModule
                 return (string) $o['Battery'];
             }
         }
-        return self::BATTERY_TABLE[$type] ?? '';
+        $devices = json_decode($this->GetBuffer('Devices'), true) ?: [];
+        return $this->AutoBattery($type, (string) ($devices[$serial]['label'] ?? ''));
     }
 
     // ---------------------------------------------------------------------
@@ -796,15 +879,7 @@ class Batteriemonitor extends IPSModule
             $this->WriteAttributeInteger('HistoryVariableID', 0);
             return;
         }
-        $cat = $this->ReadPropertyInteger('ServiceCategoryID');
-        if ($cat <= 0 || !IPS_CategoryExists($cat)) {
-            $cat = @IPS_GetObjectIDByName('Servicemeldungen', 0);
-            if (!$cat || !IPS_CategoryExists($cat)) {
-                $cat = IPS_CreateCategory();
-                IPS_SetName($cat, 'Servicemeldungen');
-                IPS_SetParent($cat, 0);
-            }
-        }
+        $cat = Meldezentrale_FindServiceCategory($this->ReadPropertyInteger('ServiceCategoryID'));
         if (IPS_GetParent($this->InstanceID) != $cat) {
             IPS_SetParent($this->InstanceID, $cat);
         }

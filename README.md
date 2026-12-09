@@ -70,7 +70,7 @@ Dritte Instanz **Batteriemonitor** (Präfix `MZB_`). Sie legt im Ordner Servicem
 Spannung: HmIP über `OPERATING_VOLTAGE`, BidCos-Thermostate über `BATTERY_STATE`. Andere BidCos-Geräte liefern nur `LOWBAT`.
 Wechsel werden so erkannt: Spannungssprung (Standard 0,3 V), LOWBAT von schwach auf OK oder Button.
 Prognose: aus dem Spannungstrend seit dem letzten Wechsel (das Archiv wird automatisch eingeschaltet) und der bisherigen Laufzeit des Geräts. Die Prognose ist eine grobe Schätzung.
-Gerätetypen liest das Modul per ReGa-Skript von der CCU (Port 8181). Unbekannte Batterietypen trägst du unter *Batterie je Gerät* ein.
+Alle batteriebetriebenen Homematic-Geräte werden automatisch erkannt. Das sind alle Geräte mit LOWBAT/LOW_BAT. Den Gerätetyp liest das Modul von der CCU: zuerst per ReGa-Skript über Port 8181, sonst per XML-RPC über die Ports 2001, 2010 und 2000. Die Batterie ermittelt das Modul aus der eingebauten Tabelle `libs/batteries.json` mit rund 130 Homematic-Typen. Die Tabelle basiert auf der Geräte-Bibliothek von [Battery Notes](https://github.com/andrew-codechimp/HA-Battery-Notes), MIT-Lizenz, © Andrew Jackson. Die Instanz-Konfiguration zeigt alle erkannten Geräte. Was dort fehlt, trägst du unter *Fehlende Batterietypen nachtragen* ein.
 
 ```php
 MZB_BatteryChanged($id, 'MEQ1172093');   // Wechsel von Hand eintragen

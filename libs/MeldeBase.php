@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/Structure.php';
+
 /**
  * Gemeinsame Basis fuer beide Meldeprotokolle (IP-Symcon und CCU).
  *
@@ -726,16 +728,7 @@ abstract class MeldezentraleBase extends IPSModule
         if (IPS_GetKernelRunlevel() != KR_READY) {
             return;
         }
-        $cat = $this->ReadPropertyInteger('ServiceCategoryID');
-        if ($cat <= 0 || !IPS_CategoryExists($cat)) {
-            $cat = @IPS_GetObjectIDByName('Servicemeldungen', 0);
-            if (!$cat || !IPS_CategoryExists($cat)) {
-                $cat = IPS_CreateCategory();
-                IPS_SetName($cat, 'Servicemeldungen');
-                IPS_SetParent($cat, 0);
-                IPS_SetIcon($cat, 'Warning');
-            }
-        }
+        $cat = Meldezentrale_FindServiceCategory($this->ReadPropertyInteger('ServiceCategoryID'));
         // Instanz in den Ordner verschieben
         if (IPS_GetParent($this->InstanceID) != $cat) {
             IPS_SetParent($this->InstanceID, $cat);
