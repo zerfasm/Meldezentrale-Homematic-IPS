@@ -42,6 +42,9 @@ abstract class MeldezentraleBase extends IPSModule
     /** Titel der Kachel */
     abstract protected function TileTitle(): string;
 
+    /** Kurzname fuer die Variable "Meldungsliste ..." im Ordner Servicemeldungen */
+    abstract protected function ListTitle(): string;
+
     /** Standard-Einstellung: welche Themen werden geloggt */
     protected function DefaultTopics(): array
     {
@@ -61,6 +64,11 @@ abstract class MeldezentraleBase extends IPSModule
         $this->RegisterPropertyInteger('MaxAgeDays', 30);
         $this->RegisterPropertyInteger('DedupSeconds', 300);
         $this->RegisterPropertyInteger('ListEntries', 100);
+
+        // Ablage im Objektbaum
+        $this->RegisterPropertyBoolean('UseServiceCategory', true);
+        $this->RegisterPropertyInteger('ServiceCategoryID', 0);
+        $this->RegisterAttributeInteger('ListVariableID', 0);
 
         // Was wird geloggt
         foreach (array_keys(self::SEVERITIES) as $sev) {
@@ -113,8 +121,7 @@ abstract class MeldezentraleBase extends IPSModule
         }
         $this->RegisterVariableInteger('Action', 'Meldungen', 'Meldezentrale.Aktion', 19);
         $this->EnableAction('Action');
-        $this->RegisterVariableString('MessageList', 'Meldungsliste', '~HTMLBox', 20);
-
+        $this->SetupStructure();
         $this->RegisterWebHook();
 
         $this->WithStore(function (array &$store) {
@@ -567,8 +574,68 @@ abstract class MeldezentraleBase extends IPSModule
         $this->SetIfChanged('ActiveBattery', $bat);
         $this->SetIfChanged('ActiveReach', $reach);
         $this->SetIfChanged('Unacked', $unacked);
-        $this->SetIfChanged('MessageList', $this->BuildHtmlList($store));
+        $html = $this->BuildHtmlList($store);
+        $listID = $this->ReadAttributeInteger('ListVariableID');
+        if ($listID > 0 && IPS_VariableExists($listID)) {
+            if (GetValue($listID) !== $html) {
+                SetValueString($listID, $html);
+            }
+        } else {
+            $this->SetIfChanged('MessageList', $html);
+        }
         $this->UpdateVisualizationValue(json_encode($this->BuildVisuPayload($store)));
+    }
+
+    // ---------------------------------------------------------------------
+    // Ordner "Servicemeldungen": Instanz dort ablegen, Meldungsliste als eigene Variable daneben
+    // ---------------------------------------------------------------------
+
+    private function SetupStructure(): void
+    {
+        if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
+            // klassisch: Meldungsliste als Variable der Instanz
+            $this->RegisterVariableString('MessageList', 'Meldungsliste', '~HTMLBox', 20);
+            $this->WriteAttributeInteger('ListVariableID', 0);
+            return;
+        }
+        if (IPS_GetKernelRunlevel() != KR_READY) {
+            return;
+        }
+        $cat = $this->ReadPropertyInteger('ServiceCategoryID');
+        if ($cat <= 0 || !IPS_CategoryExists($cat)) {
+            $cat = @IPS_GetObjectIDByName('Servicemeldungen', 0);
+            if (!$cat || !IPS_CategoryExists($cat)) {
+                $cat = IPS_CreateCategory();
+                IPS_SetName($cat, 'Servicemeldungen');
+                IPS_SetParent($cat, 0);
+                IPS_SetIcon($cat, 'Warning');
+            }
+        }
+        // Instanz in den Ordner verschieben
+        if (IPS_GetParent($this->InstanceID) != $cat) {
+            IPS_SetParent($this->InstanceID, $cat);
+        }
+        // Meldungsliste als eigene Variable im Ordner
+        $ident = 'Meldungsliste' . $this->InstanceID;
+        $vid = @IPS_GetObjectIDByIdent($ident, $cat);
+        if (!$vid) {
+            $old = $this->ReadAttributeInteger('ListVariableID');
+            if ($old > 0 && IPS_VariableExists($old)) {
+                $vid = $old;
+                IPS_SetParent($vid, $cat);
+            } else {
+                $vid = IPS_CreateVariable(3);
+                IPS_SetParent($vid, $cat);
+                IPS_SetIdent($vid, $ident);
+                IPS_SetName($vid, 'Meldungsliste ' . $this->ListTitle());
+                IPS_SetVariableCustomProfile($vid, '~HTMLBox');
+                IPS_SetPosition($vid, 100);
+            }
+        }
+        $this->WriteAttributeInteger('ListVariableID', $vid);
+        $this->RegisterReference($vid);
+        // alte Meldungsliste unter der Instanz entfernen
+        $this->UnregisterVariable('MessageList');
     }
 
     // ---------------------------------------------------------------------
@@ -765,6 +832,14 @@ abstract class MeldezentraleBase extends IPSModule
                             ['caption' => 'Notiz', 'name' => 'Note', 'width' => '250px', 'add' => '', 'edit' => ['type' => 'ValidationTextBox']]
                         ]
                     ]
+                ]
+            ],
+            [
+                'type'    => 'ExpansionPanel',
+                'caption' => 'Ablage im Objektbaum',
+                'items'   => [
+                    ['type' => 'CheckBox', 'name' => 'UseServiceCategory', 'caption' => 'Instanz in den Ordner "Servicemeldungen" legen und die Meldungsliste als eigene Variable dort ablegen'],
+                    ['type' => 'SelectCategory', 'name' => 'ServiceCategoryID', 'caption' => 'Ordner (leer = "Servicemeldungen" automatisch anlegen)']
                 ]
             ],
             [

@@ -40,6 +40,11 @@ class MeldeprotokollCCU extends MeldezentraleBase
     // Datenpunkte des Wartungskanals, die nicht gemeldet werden
     private const IGNORED_IDENTS = ['OPERATING_VOLTAGE', 'OPERATING_VOLTAGE_STATUS', 'RSSI_DEVICE', 'RSSI_PEER', 'AES_KEY', 'INSTALL_TEST', 'ERROR_CODE_TEXT'];
 
+    protected function ListTitle(): string
+    {
+        return 'CCU / RaspberryMatic';
+    }
+
     protected function TileTitle(): string
     {
         return 'Meldungen CCU';

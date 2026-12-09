@@ -52,9 +52,13 @@ Die Log-Level der CCU werden so übernommen: Fatal und Error als *Fehler*, Warni
 2. In der RaspberryMatic-WebUI die Weiterleitung des Systemprotokolls (Remote-Syslog) an die IP des Symcon-Servers und Port `1514` einschalten. Bei RaspberryMatic findest du das unter *Einstellungen → Systemsteuerung*. Der genaue Menüname kann je nach Version abweichen.
 3. Optional in der Instanz „Nur von dieser IP annehmen“ auf die CCU-IP setzen.
 
+## Ordner "Servicemeldungen"
+
+Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen` an (falls noch nicht vorhanden), verschiebt sich selbst dorthin und legt dort die Variable `Meldungsliste CCU / RaspberryMatic` bzw. `Meldungsliste IP-Symcon` an. Abschaltbar oder anderer Ordner unter *Ablage im Objektbaum*.
+
 ## Variablen der Instanz
 
-`Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und ganz unten die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
+`Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und im Ordner Servicemeldungen die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
 
 ## Befehle für Skripte
 

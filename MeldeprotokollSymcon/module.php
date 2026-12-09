@@ -23,6 +23,11 @@ class MeldeprotokollSymcon extends MeldezentraleBase
         10201 => 'NOTIFY'   // KL_MESSAGE (nur wenn aktiviert)
     ];
 
+    protected function ListTitle(): string
+    {
+        return 'IP-Symcon';
+    }
+
     protected function TileTitle(): string
     {
         return 'Meldungen IP-Symcon';
