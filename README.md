@@ -56,6 +56,8 @@ Die Log-Level der CCU werden so übernommen: Fatal und Error als *Fehler*, Warni
 
 Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen` an (falls noch nicht vorhanden), verschiebt sich selbst dorthin und legt dort die Variable `Meldungsliste CCU / RaspberryMatic` bzw. `Meldungsliste IP-Symcon` an. Abschaltbar oder anderer Ordner unter *Ablage im Objektbaum*.
 
+**Sortieren:** Ein Klick auf einen Spaltenkopf sortiert jede Liste (Meldungen, Batterieliste, Wechsel-Historie) aufsteigend, ein zweiter Klick absteigend. Die gewählte Sortierung merkt sich der Browser.
+
 ## Variablen der Instanz
 
 `Aktive Störungen`, `Aktive Fehler`, `Batterie schwach`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und im Ordner Servicemeldungen die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
@@ -65,7 +67,7 @@ Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen`
 Dritte Instanz **Batteriemonitor** (Präfix `MZB_`). Sie legt im Ordner Servicemeldungen zwei Variablen an:
 
 - **Batterieliste:** alle batteriebetriebenen Homematic-Geräte (BidCos und HmIP), die schwächsten oben. Je Gerät stehen dort Zustand, ID, Seriennummer, Typ, Batterie, Spannung, Trend, letzter Wechsel, wie lange die Batterie gehalten hat (zuletzt und im Durchschnitt), geschätzte Restlaufzeit und der Button *Gewechselt*.
-- **Batteriewechsel-Historie:** jeder Wechsel mit Datum, Spannung vorher und nachher, wie lange die alte Batterie gehalten hat (mit Zeitraum) und wodurch der Wechsel erkannt wurde. Mit `Historie: Gerät` und `Historie: Zeitraum` filterst du die Liste.
+- **Batteriewechsel-Historie:** jeder Wechsel mit Datum, Spannung vorher und nachher, wie lange die alte Batterie gehalten hat (mit Zeitraum) und wodurch der Wechsel erkannt wurde. Mit `Historie: Gerät` und `Historie: Zeitraum` filterst du die Liste. Ein versehentlich erfasster Wechsel lässt sich per `Löschen` entfernen (auch in der Historie je Gerät); die Haltedauer der übrigen Wechsel wird danach neu berechnet.
 
 Außerdem gibt es die Variable **Batteriestatistik**. Sie zeigt den aktuellen Zustand, eine Einkaufsliste für die nächsten 3 Monate, den Bestand je Batterietyp mit dem Verbrauch der letzten 12 Monate, die Wechsel pro Monat und Jahr, die Ø Haltedauer je Gerätetyp und die 3 Geräte mit der kürzesten Laufzeit.
 

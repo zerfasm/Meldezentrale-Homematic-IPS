@@ -888,9 +888,10 @@ abstract class MeldezentraleBase extends IPSModule
             $oid = !empty($e['oid']) ? $e['oid'] : '';
             $act = (!$e['ack'] ? '<a href="' . $hook . '?a=ack&id=' . $e['id'] . '" onclick="return mz(this)" style="' . $btn . '">OK</a> ' : '')
                 . '<a href="' . $hook . '?a=del&id=' . $e['id'] . '" onclick="return mz(this,1)" style="' . $btn . '">Löschen</a>';
+            $sevRank = array_search($e['sev'], ['ERROR', 'WARNING', 'NOTIFY', 'CUSTOM', 'SUCCESS']);
             $rows .= '<tr style="border-left:4px solid ' . $c . '">'
-                . '<td style="white-space:nowrap">' . date('d.m.Y H:i:s', $e['ts']) . '</td>'
-                . '<td style="color:' . $c . ';font-weight:bold">' . self::SEVERITIES[$e['sev']] . '</td>'
+                . '<td style="white-space:nowrap" data-s="' . ($e['ts'] * 10000 + $e['id'] % 10000) . '">' . date('d.m.Y H:i:s', $e['ts']) . '</td>'
+                . '<td style="color:' . $c . ';font-weight:bold" data-s="' . (int) $sevRank . '">' . self::SEVERITIES[$e['sev']] . '</td>'
                 . '<td>' . self::TOPICS[$e['topic']] . '</td>'
                 . '<td>' . $oid . '</td>'
                 . '<td style="font-family:monospace">' . htmlspecialchars((string) ($e['serial'] ?? '')) . '</td>'
@@ -906,10 +907,10 @@ abstract class MeldezentraleBase extends IPSModule
             . 'setTimeout(function(){delete a.dataset.s;a.textContent="Löschen";a.style.background="";a.style.color="";},3000);return false;}'
             . 'var i=new Image();i.src=a.href+"&t="+Date.now();var r=a.closest("tr");if(r){r.style.opacity=.4;}var t=a.textContent;a.textContent="✓ erledigt";setTimeout(function(){a.textContent=t;},2500);return false;}</script>';
         $all = '<div style="margin-bottom:6px"><a href="' . $hook . '?a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a></div>';
-        return $script . $all . '<table style="width:100%;border-collapse:collapse;font-size:.9em">'
+        return $script . $all . '<table class="mzsort" data-key="list' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">'
             . '<tr style="text-align:left;opacity:.7"><th>Datum / Uhrzeit</th><th>Schweregrad</th><th>Thema</th><th>ID</th><th>Seriennr.</th><th>Quelle</th><th>Meldung</th><th></th></tr>'
             . str_replace('<td>', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25)">', str_replace('<td style="', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25);', $rows))
-            . '</table>';
+            . '</table>' . Meldezentrale_SortScript();
     }
 
     private function SetIfChanged(string $ident, $value): void

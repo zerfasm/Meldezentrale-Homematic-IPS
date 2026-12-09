@@ -298,9 +298,34 @@ class Batteriemonitor extends IPSModule
     public function DeleteHistoryEntry(int $EntryID)
     {
         $this->WithStore(function (array &$store) use ($EntryID) {
+            $serial = null;
+            foreach ($store['history'] as $h) {
+                if ($h['id'] == $EntryID) {
+                    $serial = $h['serial'];
+                }
+            }
+            if ($serial === null) {
+                return false;
+            }
             $store['history'] = array_values(array_filter($store['history'], function ($h) use ($EntryID) {
                 return $h['id'] != $EntryID;
             }));
+            // "Gehalten" der verbleibenden Wechsel dieses Geraets neu berechnen
+            $idx = [];
+            foreach ($store['history'] as $k => $h) {
+                if ($h['serial'] == $serial) {
+                    $idx[] = $k;
+                }
+            }
+            usort($idx, function ($a, $b) use ($store) {
+                return [$store['history'][$a]['ts'], $store['history'][$a]['id']] <=> [$store['history'][$b]['ts'], $store['history'][$b]['id']];
+            });
+            $prev = null;
+            foreach ($idx as $k) {
+                $ts = $store['history'][$k]['ts'];
+                $store['history'][$k]['days'] = $prev === null ? null : (int) round(($ts - $prev) / 86400);
+                $prev = $ts;
+            }
             return true;
         });
         $this->Render();
@@ -898,6 +923,9 @@ class Batteriemonitor extends IPSModule
         foreach ($hist as $h) {
             $histCount[$h['serial']] = ($histCount[$h['serial']] ?? 0) + 1;
             $byDevice[$h['serial']][] = [
+                'id' => $h['id'],
+                't' => $h['ts'],
+                'g' => $h['days'] === null ? -1 : (int) $h['days'],
                 'd' => date('d.m.Y H:i', $h['ts']),
                 'v' => ($h['before'] === null && $h['after'] === null) ? '– (nur LOWBAT)' : $this->FmtV($h['before']) . ' → ' . $this->FmtV($h['after']),
                 'l' => $h['days'] === null ? 'erster erfasster Wechsel' : $this->Duration((int) $h['days']) . ' (' . date('d.m.Y', $h['ts'] - $h['days'] * 86400) . ' – ' . date('d.m.Y', $h['ts']) . ')',
@@ -935,18 +963,21 @@ class Batteriemonitor extends IPSModule
                 $fc = $muted . $fc . '</span>';
             }
             $type = htmlspecialchars($r['type'] ?: '?') . ' <span style="' . self::CSS_TAG . '">' . $r['protocol'] . '</span>';
+            $tdS = function ($v) {
+                return '<td style="' . self::CSS_TD . '" data-s="' . htmlspecialchars((string) $v) . '">';
+            };
             $html .= '<tr>'
-                . $td . '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:' . $c . '"></span>' . $labels[$r['state']] . '</td>'
+                . $tdS(['low' => 0, 'watch' => 1, 'ok' => 2][$r['state']]) . '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:' . $c . '"></span>' . $labels[$r['state']] . '</td>'
                 . $td . htmlspecialchars($r['label']) . '</td>'
                 . $td . $r['oid'] . '</td>'
                 . '<td style="' . self::CSS_TD . ';font-family:monospace">' . htmlspecialchars($r['serial']) . '</td>'
                 . $td . $type . '</td>'
                 . $td . ($r['battery'] != '' ? htmlspecialchars($r['battery']) : $this->BatterySelect($r['serial'])) . '</td>'
-                . '<td style="' . self::CSS_TD . ';white-space:nowrap">' . $volt . '</td>'
-                . $td . $trend . '</td>'
-                . $td . $last . '</td>'
-                . $td . $life . '</td>'
-                . $td . $fc . '</td>'
+                . '<td style="' . self::CSS_TD . ';white-space:nowrap" data-s="' . ($r['voltage'] ?? '') . '">' . $volt . '</td>'
+                . $tdS($r['trend'] ?? '') . $trend . '</td>'
+                . $tdS($r['last'] ?: '') . $last . '</td>'
+                . $tdS($r['lastLife'] ?? '') . $life . '</td>'
+                . $tdS($r['state'] == 'low' ? 0 : ($r['fcDays'] ?? '')) . $fc . '</td>'
                 . $td . '<a href="' . $hook . '?a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> '
                 . '<a href="#" onclick="return mzbHist' . $this->InstanceID . '(\'' . htmlspecialchars($r['serial'], ENT_QUOTES) . '\')" style="' . self::CSS_BTN . '">Historie (' . ($histCount[$r['serial']] ?? 0) . ')</a> '
                 . '<a href="' . $hook . '?a=exclude&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Ausblenden\')" style="' . self::CSS_BTN . '" title="Gerät aus der Batterieliste entfernen">Ausblenden</a></td>'
@@ -957,7 +988,8 @@ class Batteriemonitor extends IPSModule
         }
         $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th></th></tr>';
         return $this->Script() . $this->PopupScript($byDevice, $names)
-            . '<div id="mzbListView' . $this->InstanceID . '">' . $sum . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table></div>';
+            . '<div id="mzbListView' . $this->InstanceID . '">' . $sum . '<table class="mzsort" data-key="bat' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table></div>'
+            . Meldezentrale_SortScript();
     }
 
     /** "2× AA" -> [2, 'AA'], sonst null (fest verbaut, unbekannt) */
@@ -1150,11 +1182,13 @@ class Batteriemonitor extends IPSModule
             . 'function mzbE(s){var d=document.createElement("div");d.textContent=s;return d.innerHTML;}'
             . 'function mzbBack' . $i . '(){document.getElementById("mzbHistView' . $i . '").style.display="none";document.getElementById("mzbListView' . $i . '").style.display="block";return false;}'
             . 'function mzbHist' . $i . '(sn){var l=MZB' . $i . '.h[sn]||[];var td=\'<td style="' . self::CSS_TD . '">\';'
-            . 'var h=\'<table style="width:100%;border-collapse:collapse;font-size:.9em"><tr style="text-align:left;opacity:.7"><th>Datum</th><th>Spannung vorher → nachher</th><th>Gehalten</th><th>Erkannt durch</th></tr>\';'
-            . 'for(var k=0;k<l.length;k++){h+="<tr>"+td+mzbE(l[k].d)+"</td>"+td+mzbE(l[k].v)+"</td>"+td+mzbE(l[k].l)+"</td>"+td+mzbE(l[k].s)+"</td></tr>";}'
+            . 'var tds=function(v){return \'<td style="' . self::CSS_TD . '" data-s="\'+v+\'">\';};'
+            . 'var h=\'<table class="mzsort" data-key="dev' . $i . '" style="width:100%;border-collapse:collapse;font-size:.9em"><tr style="text-align:left;opacity:.7"><th>Datum</th><th>Spannung vorher → nachher</th><th>Gehalten</th><th>Erkannt durch</th><th></th></tr>\';'
+            . 'for(var k=0;k<l.length;k++){h+="<tr>"+tds(l[k].t)+mzbE(l[k].d)+"</td>"+td+mzbE(l[k].v)+"</td>"+tds(l[k].g)+mzbE(l[k].l)+"</td>"+td+mzbE(l[k].s)+"</td>"'
+            . '+td+\'<a href="' . $this->HookPath() . '?a=del&id=\'+l[k].id+\'" onclick="return mzb(this,\\\'Löschen\\\')" style="' . self::CSS_BTN . '">Löschen</a></td></tr>\';}'
             . 'if(!l.length){h+="<tr>"+td+"Noch keine Batteriewechsel erfasst</td></tr>";}'
             . 'document.getElementById("mzbHistT' . $i . '").textContent="Wechsel-Historie: "+(MZB' . $i . '.n[sn]||sn);'
-            . 'document.getElementById("mzbHistB' . $i . '").innerHTML=h+"</table>";'
+            . 'document.getElementById("mzbHistB' . $i . '").innerHTML=h+"</table>";if(window.mzSortInit)mzSortInit();'
             . 'document.getElementById("mzbListView' . $i . '").style.display="none";'
             . 'document.getElementById("mzbHistView' . $i . '").style.display="block";return false;}</script>';
     }
@@ -1189,13 +1223,13 @@ class Batteriemonitor extends IPSModule
                 ? $muted . 'erster erfasster Wechsel</span>'
                 : '<b>' . $this->Duration((int) $h['days']) . '</b><br>' . $muted . date('d.m.Y', $h['ts'] - $h['days'] * 86400) . ' – ' . date('d.m.Y', $h['ts']) . '</span>';
             $html .= '<tr>'
-                . '<td style="' . self::CSS_TD . ';white-space:nowrap">' . date('d.m.Y H:i', $h['ts']) . '</td>'
+                . '<td style="' . self::CSS_TD . ';white-space:nowrap" data-s="' . $h['ts'] . '">' . date('d.m.Y H:i', $h['ts']) . '</td>'
                 . $td . htmlspecialchars($h['label']) . '</td>'
                 . $td . $h['oid'] . '</td>'
                 . '<td style="' . self::CSS_TD . ';font-family:monospace">' . htmlspecialchars($h['serial']) . '</td>'
                 . $td . htmlspecialchars($h['battery'] ?: '?') . '</td>'
                 . $td . $volt . '</td>'
-                . $td . $days . '</td>'
+                . '<td style="' . self::CSS_TD . '" data-s="' . ($h['days'] === null ? -1 : (int) $h['days']) . '">' . $days . '</td>'
                 . $td . '<span style="' . self::CSS_TAG . '">' . htmlspecialchars($h['source']) . '</span></td>'
                 . $td . '<a href="' . $hook . '?a=del&id=' . $h['id'] . '" onclick="return mzb(this,\'Löschen\')" style="' . self::CSS_BTN . '">Löschen</a></td>'
                 . '</tr>';
@@ -1204,7 +1238,7 @@ class Batteriemonitor extends IPSModule
             $html = '<tr><td colspan="9" style="' . self::CSS_TD . ';opacity:.6">Noch keine Batteriewechsel erfasst</td></tr>';
         }
         $th = '<tr style="text-align:left;opacity:.7"><th>Datum</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Batterie</th><th>Spannung vorher → nachher</th><th>Gehalten</th><th>Erkannt durch</th><th></th></tr>';
-        return $this->Script() . '<table style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>';
+        return $this->Script() . '<table class="mzsort" data-key="hist' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>' . Meldezentrale_SortScript();
     }
 
     /** Auswahlfeld fuer fehlenden Batterietyp direkt in der Liste */
