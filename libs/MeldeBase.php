@@ -214,7 +214,9 @@ abstract class MeldezentraleBase extends IPSModule
                 break;
             default:
                 // Schalter "Loggen: ..." -> Eigenschaft der Instanz setzen (gleicher Wert wie im Konfigurationsformular)
-                if (preg_match('/^(LogSev|LogTopic)_[A-Z]+$/', $Ident) && @IPS_GetProperty($this->InstanceID, $Ident) !== false) {
+                // Achtung: Pruefen, ob die Eigenschaft existiert, nicht ob ihr Wert true ist
+                $config = json_decode(IPS_GetConfiguration($this->InstanceID), true);
+                if (preg_match('/^(LogSev|LogTopic)_[A-Z]+$/', $Ident) && is_array($config) && array_key_exists($Ident, $config)) {
                     $this->SetValue($Ident, (bool) $Value);
                     IPS_SetProperty($this->InstanceID, $Ident, (bool) $Value);
                     IPS_ApplyChanges($this->InstanceID);
