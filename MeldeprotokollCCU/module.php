@@ -45,6 +45,11 @@ class MeldeprotokollCCU extends MeldezentraleBase
         return 'CCU / RaspberryMatic';
     }
 
+    protected function ObjectIDForSerial(string $serial): int
+    {
+        return $this->DeviceInstanceID($serial);
+    }
+
     /** Zusaetzlich: Seriennummer am Textende (" · 000A1B2C3") -> Homematic-Instanz */
     protected function GuessObjectID(string $source, string $text): int
     {

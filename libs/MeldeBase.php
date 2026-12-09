@@ -136,6 +136,9 @@ abstract class MeldezentraleBase extends IPSModule
                     $e['text'] = $sm[1];
                     $e['serial'] = $sm[2];
                 }
+                if (empty($e['oid']) && !empty($e['serial'])) {
+                    $e['oid'] = $this->ObjectIDForSerial((string) $e['serial']);
+                }
                 if (empty($e['oid'])) {
                     $e['oid'] = $this->GuessObjectID((string) $e['source'], (string) $e['text']);
                 }
@@ -148,6 +151,9 @@ abstract class MeldezentraleBase extends IPSModule
                 if (empty($a['serial']) && preg_match('/^(.*) · ([A-Za-z0-9]{8,})$/s', (string) $a['text'], $sm)) {
                     $a['text'] = $sm[1];
                     $a['serial'] = $sm[2];
+                }
+                if (empty($a['oid']) && !empty($a['serial'])) {
+                    $a['oid'] = $this->ObjectIDForSerial((string) $a['serial']);
                 }
                 if (empty($a['oid'])) {
                     $a['oid'] = $this->GuessObjectID((string) $a['source'], (string) $a['text']);
@@ -223,6 +229,7 @@ abstract class MeldezentraleBase extends IPSModule
                     $this->SetValue($Ident, (bool) $Value);
                     IPS_SetProperty($this->InstanceID, $Ident, (bool) $Value);
                     IPS_ApplyChanges($this->InstanceID);
+                    $this->RefreshOutputs();
                     break;
                 }
                 $this->HandleAction((string) $Ident, $Value);
@@ -331,6 +338,8 @@ abstract class MeldezentraleBase extends IPSModule
             foreach ($store['active'] as $k => $a) {
                 if ($a['id'] == $EntryID) {
                     unset($store['active'][$k]);
+                    // Stoerung besteht noch: nicht sofort neu melden, erst wieder wenn sie behoben war und erneut auftritt
+                    $store['dismissed'][$k] = time();
                 }
             }
             return true;
@@ -357,6 +366,11 @@ abstract class MeldezentraleBase extends IPSModule
     {
         $this->WithStore(function (array &$store) {
             $store['entries'] = [];
+            // aktive Stoerungen ebenfalls entfernen; sie werden erst wieder gemeldet, wenn sie behoben waren und erneut auftreten
+            foreach (array_keys($store['active']) as $k) {
+                $store['dismissed'][$k] = time();
+            }
+            $store['active'] = [];
             return true;
         });
         $this->RefreshOutputs();
@@ -448,11 +462,33 @@ abstract class MeldezentraleBase extends IPSModule
         $ts = $ts ?: time();
         $entry = null;
         $this->WithStore(function (array &$store) use ($key, $sev, $topic, $source, $text, $ts, $oid, $serial, &$entry) {
+            if (isset($store['dismissed'][$key])) {
+                return false;
+            }
             if (isset($store['active'][$key])) {
                 // Schon aktiv: nur Text/Schweregrad aktualisieren
                 $a = &$store['active'][$key];
+                $fill = false;
+                if (empty($a['oid']) && $oid > 0) {
+                    $a['oid'] = $oid;
+                    $fill = true;
+                }
+                if (empty($a['serial']) && $serial != '') {
+                    $a['serial'] = $serial;
+                    $fill = true;
+                }
+                if ($fill) {
+                    // auch den Protokolleintrag ergaenzen
+                    foreach ($store['entries'] as &$pe) {
+                        if ($pe['id'] == $a['id']) {
+                            $pe['oid'] = $a['oid'];
+                            $pe['serial'] = $a['serial'];
+                        }
+                    }
+                    unset($pe);
+                }
                 if ($a['text'] == $text && $a['sev'] == $sev) {
-                    return false;
+                    return $fill;
                 }
                 $a['text'] = $text;
                 $a['sev'] = $sev;
@@ -478,6 +514,11 @@ abstract class MeldezentraleBase extends IPSModule
         $old = null;
         $entry = null;
         $this->WithStore(function (array &$store) use ($key, $text, &$old, &$entry) {
+            if (isset($store['dismissed'][$key])) {
+                // geloeschte Stoerung ist jetzt behoben: still freigeben, beim naechsten Auftreten wieder melden
+                unset($store['dismissed'][$key]);
+                return true;
+            }
             if (!isset($store['active'][$key])) {
                 return false;
             }
@@ -514,7 +555,7 @@ abstract class MeldezentraleBase extends IPSModule
     {
         $store = $this->LoadStore();
         $keys = [];
-        foreach (array_keys($store['active']) as $k) {
+        foreach (array_merge(array_keys($store['active']), array_keys($store['dismissed'])) as $k) {
             if ($prefix == '' || strpos((string) $k, $prefix) === 0) {
                 $keys[] = (string) $k;
             }
@@ -583,7 +624,7 @@ abstract class MeldezentraleBase extends IPSModule
         if (!is_array($store)) {
             $store = [];
         }
-        $store += ['seq' => 0, 'entries' => [], 'active' => []];
+        $store += ['seq' => 0, 'entries' => [], 'active' => [], 'dismissed' => []];
         return $store;
     }
 
@@ -833,6 +874,10 @@ abstract class MeldezentraleBase extends IPSModule
             return [$a['ts'], $a['id']] <=> [$b['ts'], $b['id']];
         });
         $source = array_values(array_filter($source, function ($e) use ($f) {
+            // was nicht mehr geloggt wird, wird auch nicht mehr angezeigt (auch aeltere Eintraege)
+            if (!@$this->ReadPropertyBoolean('LogSev_' . $e['sev']) || !@$this->ReadPropertyBoolean('LogTopic_' . $e['topic'])) {
+                return false;
+            }
             return ($f['sev'] == '' || $e['sev'] == $f['sev']) && ($f['topic'] == '' || $e['topic'] == $f['topic']);
         }));
         // neueste zuerst
@@ -1008,7 +1053,7 @@ abstract class MeldezentraleBase extends IPSModule
     {
         return [
             ['type' => 'Button', 'caption' => 'Alle quittieren', 'onClick' => 'IPS_RequestAction($id, "AckAll", true);'],
-            ['type' => 'Button', 'caption' => 'Protokoll leeren', 'confirm' => 'Wirklich alle Einträge löschen? Aktive Störungen bleiben erhalten.', 'onClick' => 'IPS_RequestAction($id, "Clear", true);']
+            ['type' => 'Button', 'caption' => 'Protokoll leeren', 'confirm' => 'Wirklich alle Einträge und aktiven Störungen löschen? Störungen erscheinen erst wieder, wenn sie behoben waren und erneut auftreten.', 'onClick' => 'IPS_RequestAction($id, "Clear", true);']
         ];
     }
 
@@ -1027,6 +1072,18 @@ abstract class MeldezentraleBase extends IPSModule
             $id = @IPS_GetObjectIDByName($n[1], (int) @IPS_GetObjectIDByName($n[2], 0));
             if ($id) {
                 return (int) $id;
+            }
+        }
+        return 0;
+    }
+
+    /** Seriennummer -> Objekt-ID (im CCU-Modul ueberschrieben) */
+    protected function ObjectIDForSerial(string $serial): int
+    {
+        foreach (IPS_GetInstanceListByModuleID('{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}') as $iid) {
+            $address = (string) @IPS_GetProperty($iid, 'Address');
+            if (stripos($address, $serial . ':') === 0 || strcasecmp($address, $serial) == 0) {
+                return $iid;
             }
         }
         return 0;
