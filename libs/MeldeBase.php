@@ -306,6 +306,13 @@ abstract class MeldezentraleBase extends IPSModule
         return json_encode(array_values($store['active']));
     }
 
+    /** Geloeschte, aber weiter bestehende Stoerungen als JSON */
+    public function GetDismissed()
+    {
+        $store = $this->LoadStore();
+        return json_encode(array_values(array_filter($store['dismissed'], 'is_array')));
+    }
+
     public function Acknowledge(int $EntryID)
     {
         $this->WithStore(function (array &$store) use ($EntryID) {
@@ -339,7 +346,7 @@ abstract class MeldezentraleBase extends IPSModule
                 if ($a['id'] == $EntryID) {
                     unset($store['active'][$k]);
                     // Stoerung besteht noch: nicht sofort neu melden, erst wieder wenn sie behoben war und erneut auftritt
-                    $store['dismissed'][$k] = time();
+                    $store['dismissed'][$k] = $a;
                 }
             }
             return true;
@@ -389,8 +396,8 @@ abstract class MeldezentraleBase extends IPSModule
         $this->WithStore(function (array &$store) {
             $store['entries'] = [];
             // aktive Stoerungen ebenfalls entfernen; sie werden erst wieder gemeldet, wenn sie behoben waren und erneut auftreten
-            foreach (array_keys($store['active']) as $k) {
-                $store['dismissed'][$k] = time();
+            foreach ($store['active'] as $k => $a) {
+                $store['dismissed'][$k] = $a;
             }
             $store['active'] = [];
             return true;
@@ -478,13 +485,22 @@ abstract class MeldezentraleBase extends IPSModule
     /** Zustand setzen. Gibt true zurueck, wenn er neu ist. */
     protected function SetActive(string $key, string $sev, string $topic, string $source, string $text, ?int $ts = null, int $oid = 0, string $serial = ''): bool
     {
-        if (!$this->ShouldLog($sev, $topic, $source, $text)) {
+        // Ausschluesse (Muster) gelten ganz. Ist nur Schweregrad/Thema beim Loggen aus, wird der Zustand
+        // trotzdem als aktiv gefuehrt (Zaehler, Tagesbericht), aber nicht ins Protokoll geschrieben.
+        $log = $this->ShouldLog($sev, $topic, $source, $text);
+        if (!$log && !$this->ShouldLogIgnoringFilters($source, $text)) {
             return false;
         }
         $ts = $ts ?: time();
         $entry = null;
-        $this->WithStore(function (array &$store) use ($key, $sev, $topic, $source, $text, $ts, $oid, $serial, &$entry) {
+        $this->WithStore(function (array &$store) use ($key, $sev, $topic, $source, $text, $ts, $oid, $serial, $log, &$entry) {
             if (isset($store['dismissed'][$key])) {
+                // geloescht, besteht aber weiter: Angaben merken (fuer Tagesbericht und "Wieder anzeigen")
+                $d = $store['dismissed'][$key];
+                if (!is_array($d) || $d['text'] != $text || $d['sev'] != $sev) {
+                    $store['dismissed'][$key] = ['id' => 0, 'ts' => is_array($d) ? $d['ts'] : $ts, 'sev' => $sev, 'topic' => $topic, 'source' => $source, 'text' => $text, 'key' => $key, 'state' => 'active', 'oid' => $oid, 'serial' => $serial, 'count' => 1, 'ack' => true];
+                    return true;
+                }
                 return false;
             }
             if (isset($store['active'][$key])) {
@@ -517,17 +533,41 @@ abstract class MeldezentraleBase extends IPSModule
                 return true;
             }
             $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, 'active', $ts, $oid, $serial);
-            $store['entries'][] = $entry;
+            if (!$log) {
+                $entry['hidden'] = true;
+            } else {
+                $store['entries'][] = $entry;
+            }
             $store['active'][$key] = $entry;
             $this->Prune($store);
             return true;
         });
         if ($entry !== null) {
-            $this->AfterNewEntry($entry);
+            if (empty($entry['hidden'])) {
+                $this->AfterNewEntry($entry);
+            }
             $this->RefreshOutputs();
             return true;
         }
         return false;
+    }
+
+    /** Nur die Ausschluss-Muster pruefen (ohne Schweregrad/Thema) */
+    protected function ShouldLogIgnoringFilters(string $source, string $text): bool
+    {
+        $rules = json_decode($this->ReadPropertyString('Exclusions'), true);
+        foreach (is_array($rules) ? $rules : [] as $rule) {
+            $pattern = trim((string) ($rule['Pattern'] ?? ''));
+            if ($pattern == '') {
+                continue;
+            }
+            $field = $rule['Field'] ?? 'Any';
+            $haystack = $field == 'Source' ? $source : ($field == 'Text' ? $text : $source . ' ' . $text);
+            if ($this->MatchPattern($pattern, $haystack)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Zustand beenden. Mit $text != '' wird eine Behoben-Meldung geloggt. */
@@ -554,7 +594,7 @@ abstract class MeldezentraleBase extends IPSModule
                 }
             }
             unset($e);
-            if ($text != '' && $this->ShouldLog('SUCCESS', $old['topic'], $old['source'], $text)) {
+            if ($text != '' && empty($old['hidden']) && $this->ShouldLog('SUCCESS', $old['topic'], $old['source'], $text)) {
                 $entry = $this->MakeEntry($store, 'SUCCESS', $old['topic'], $old['source'], $text, $key, 'resolved', time(), (int) ($old['oid'] ?? 0), (string) ($old['serial'] ?? ''));
                 $entry['ack'] = true;
                 $store['entries'][] = $entry;

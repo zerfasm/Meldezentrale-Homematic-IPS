@@ -177,6 +177,13 @@ class Tagesbericht extends IPSModule
                         $r['faults'][] = $a;
                     }
                 }
+                // im Modul geloeschte, aber in der CCU weiter bestehende Stoerungen
+                foreach ($this->Call($p, 'GetDismissed') as $list) {
+                    foreach ($list ?: [] as $a) {
+                        $a['log'] = $label . ', in der Liste gelöscht';
+                        $r['faults'][] = $a;
+                    }
+                }
             }
             usort($r['faults'], function ($a, $b) {
                 $o = ['ERROR' => 0, 'WARNING' => 1, 'NOTIFY' => 2, 'CUSTOM' => 3, 'SUCCESS' => 4];
