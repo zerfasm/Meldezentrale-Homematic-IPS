@@ -104,6 +104,9 @@ class Batteriemonitor extends IPSModule
     public function RequestAction($Ident, $Value)
     {
         switch ($Ident) {
+            case 'WriteState':
+                $this->WriteState();
+                break;
             case 'HistoryDevice':
             case 'HistoryMonths':
                 $this->SetValue($Ident, (int) $Value);
@@ -869,6 +872,12 @@ class Batteriemonitor extends IPSModule
     // ---------------------------------------------------------------------
     // Ausgabe
     // ---------------------------------------------------------------------
+
+    /** Stand fuer den Tagesbericht neu ablegen (auch per IPS_RequestAction($id, 'WriteState', 0)) */
+    public function WriteState()
+    {
+        $this->Render();
+    }
 
     private function Render(): void
     {

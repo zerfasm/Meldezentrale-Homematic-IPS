@@ -226,6 +226,9 @@ abstract class MeldezentraleBase extends IPSModule
             case 'Refresh':
                 $this->RefreshOutputs();
                 break;
+            case 'WriteState':
+                $this->WriteState();
+                break;
             default:
                 // Schalter "Loggen: ..." -> Eigenschaft der Instanz setzen (gleicher Wert wie im Konfigurationsformular)
                 // Achtung: Pruefen, ob die Eigenschaft existiert, nicht ob ihr Wert true ist
@@ -718,6 +721,12 @@ abstract class MeldezentraleBase extends IPSModule
     // ---------------------------------------------------------------------
     // Ausgaben: Variablen, Kachel, Push
     // ---------------------------------------------------------------------
+
+    /** Stand fuer den Tagesbericht neu ablegen (auch per IPS_RequestAction($id, 'WriteState', 0)) */
+    public function WriteState()
+    {
+        $this->RefreshOutputs();
+    }
 
     protected function RefreshOutputs(): void
     {

@@ -183,6 +183,16 @@ trait SymconUpdates
     // Ausgabe
     // ---------------------------------------------------------------------
 
+    /** Letzten Stand "Updates IP-Symcon" fuer den Tagesbericht neu ablegen, ohne neue Abfrage */
+    private function WriteUpdatesState(): void
+    {
+        if ($this->ReadPropertyBoolean('UpdateCheck')) {
+            $this->RenderUpdates(json_decode($this->ReadAttributeString('Updates'), true) ?: []);
+        } else {
+            Meldezentrale_WriteSummary($this->InstanceID, 'symcon', ['update' => null, 'channel' => '', 'version' => '', 'installed' => '', 'disabled' => true]);
+        }
+    }
+
     private function RenderUpdates(array $data): void
     {
         $k = $data['kernel'] ?? [];

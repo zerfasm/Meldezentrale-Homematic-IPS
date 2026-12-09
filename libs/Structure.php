@@ -79,8 +79,14 @@ if (!function_exists('Meldezentrale_WriteSummary')) {
         }
         $path = $dir . DIRECTORY_SEPARATOR . 'summary_' . $instanceID . '_' . $part . '.json';
         $data['written'] = time();
-        @file_put_contents($path . '.tmp', json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
-        @rename($path . '.tmp', $path);
+        $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+        if (@file_put_contents($path . '.tmp', $json) === false || !@rename($path . '.tmp', $path)) {
+            // Windows: rename scheitert, wenn die Datei gerade gelesen wird -> direkt schreiben
+            @unlink($path . '.tmp');
+            if (@file_put_contents($path, $json, LOCK_EX) === false) {
+                IPS_LogMessage('Meldezentrale', 'Stand konnte nicht gespeichert werden: ' . $path);
+            }
+        }
     }
 
     /** Staende aller Instanzen eines Moduls: [InstanzID => Daten] */

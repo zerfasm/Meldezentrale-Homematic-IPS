@@ -85,6 +85,15 @@ class Systempruefung extends IPSModule
         }
     }
 
+    public function RequestAction($Ident, $Value)
+    {
+        if ($Ident == 'WriteState') {
+            $this->WriteState();
+            return;
+        }
+        throw new Exception('Unbekannte Aktion: ' . $Ident);
+    }
+
     public function GetConfigurationForm()
     {
         $ignored = json_decode($this->ReadAttributeString('Ignored'), true) ?: [];
@@ -378,6 +387,13 @@ class Systempruefung extends IPSModule
             $p = IPS_GetParent($p);
         }
         return implode(' › ', $parts);
+    }
+
+    /** Stand fuer den Tagesbericht neu ablegen, ohne neue Pruefung */
+    public function WriteState()
+    {
+        $this->Render();
+        $this->WriteUpdatesState();
     }
 
     private function Render(): void

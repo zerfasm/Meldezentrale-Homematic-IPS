@@ -59,6 +59,15 @@ class Funkqualitaet extends IPSModule
         }
     }
 
+    public function RequestAction($Ident, $Value)
+    {
+        if ($Ident == 'WriteState') {
+            $this->WriteState();
+            return;
+        }
+        throw new Exception('Unbekannte Aktion: ' . $Ident);
+    }
+
     public function GetConfigurationForm()
     {
         return json_encode([
@@ -121,6 +130,20 @@ class Funkqualitaet extends IPSModule
             $max = max($max, (int) $x['value']);
         }
         $this->SetValue('DutyCycleMax', $max);
+        $this->WriteSummary($data);
+        $this->Render($data);
+    }
+
+    /** Stand fuer den Tagesbericht neu ablegen, ohne neue Abfrage */
+    public function WriteState()
+    {
+        $this->WriteSummary(json_decode($this->ReadAttributeString('Data'), true) ?: []);
+    }
+
+    private function WriteSummary(array $data): void
+    {
+        $devices = $data['devices'] ?? [];
+        $duty = $data['duty'] ?? [];
         $bad = [];
         foreach ($devices as $sn => $d) {
             if ($d['quality'] == 'bad') {
@@ -135,7 +158,6 @@ class Funkqualitaet extends IPSModule
             $cnt[$d['quality']]++;
         }
         Meldezentrale_WriteSummary($this->InstanceID, 'radio', ['bad' => $bad, 'duty' => $duty, 'dutyHigh' => $dutyHigh, 'counts' => $cnt]);
-        $this->Render($data);
     }
 
     /** Funkqualitaet als JSON (fuer Skripte und den Tagesbericht) */

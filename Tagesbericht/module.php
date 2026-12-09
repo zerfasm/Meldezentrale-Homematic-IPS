@@ -41,6 +41,8 @@ class Tagesbericht extends IPSModule
         $this->RegisterAttributeInteger('ListVariableID', 0);
         $this->RegisterAttributeInteger('LastSent', 0);
         $this->RegisterTimer('Report', 0, 'MZT_Run($_IPS[\'TARGET\']);');
+        // Variable Tagesbericht laufend aktuell halten (erster Lauf kurz nach dem Start, wenn alle Instanzen ihren Stand haben)
+        $this->RegisterTimer('Preview', 0, 'MZT_Preview($_IPS[\'TARGET\']);');
     }
 
     public function ApplyChanges()
@@ -100,7 +102,7 @@ class Tagesbericht extends IPSModule
     {
         $this->SetupStructure();
         $this->Schedule();
-        $this->Preview();
+        $this->SetTimerInterval('Preview', 60 * 1000);
         $this->SetStatus(102);
     }
 
@@ -136,6 +138,7 @@ class Tagesbericht extends IPSModule
     /** Nur die Variable Tagesbericht aktualisieren */
     public function Preview()
     {
+        $this->SetTimerInterval('Preview', 15 * 60 * 1000);
         $this->WriteHtml($this->Collect());
     }
 
@@ -157,9 +160,24 @@ class Tagesbericht extends IPSModule
     private function Read(string $key, string $part, array &$r): array
     {
         $out = Meldezentrale_ReadSummaries(self::MOD[$key], $part);
+        $ask = false;
         foreach (IPS_GetInstanceListByModuleID(self::MOD[$key]) as $id) {
             if (!isset($out[$id])) {
-                $r['missing'][$id] = IPS_GetName($id);
+                // Stand fehlt (z. B. direkt nach dem Update): Instanz ihren Stand selbst schreiben lassen
+                try {
+                    @IPS_RequestAction($id, 'WriteState', 0);
+                } catch (Throwable $e) {
+                    $this->SendDebug('WriteState', $id . ': ' . $e->getMessage(), 0);
+                }
+                $ask = true;
+            }
+        }
+        if ($ask) {
+            $out = Meldezentrale_ReadSummaries(self::MOD[$key], $part);
+            foreach (IPS_GetInstanceListByModuleID(self::MOD[$key]) as $id) {
+                if (!isset($out[$id])) {
+                    $r['missing'][$id] = IPS_GetName($id);
+                }
             }
         }
         return $out;
@@ -348,7 +366,7 @@ class Tagesbericht extends IPSModule
         if ($r['missing']) {
             $l = [];
             foreach ($r['missing'] as $id => $name) {
-                $l[] = ['kein Stand', $name . ' (' . $id . ') hat noch keine Werte geliefert. Instanz einmal öffnen und „Übernehmen“ drücken.', '#888'];
+                $l[] = ['kein Stand', $name . ' (' . $id . ') hat keine Werte geliefert (Instanz aktiv? Meldungen im Symcon-Log prüfen).', '#888'];
             }
             $s[] = ['Hinweis', $l];
         }

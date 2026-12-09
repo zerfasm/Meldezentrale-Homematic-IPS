@@ -280,6 +280,17 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $this->RefreshFirmwareList();
     }
 
+    /** Stand fuer den Tagesbericht neu ablegen: Meldungen und Firmware-Liste, ohne neue Abfrage */
+    public function WriteState()
+    {
+        parent::WriteState();
+        if ($this->ReadPropertyBoolean('FirmwareCheck')) {
+            $this->RenderFirmware(json_decode($this->ReadAttributeString('Firmware'), true) ?: []);
+        } else {
+            Meldezentrale_WriteSummary($this->InstanceID, 'firmware', ['rows' => [], 'counts' => ['update' => 0, 'loading' => 0, 'current' => 0], 'ccu' => null, 'disabled' => true]);
+        }
+    }
+
     /** Firmware-Liste mit dem aktuellen Stand der Meldungen neu zeichnen (ohne neue Abfrage) */
     private function RefreshFirmwareList(): void
     {
