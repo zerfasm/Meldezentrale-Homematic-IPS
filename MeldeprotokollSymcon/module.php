@@ -196,8 +196,8 @@ class MeldeprotokollSymcon extends MeldezentraleBase
             $topic = 'SCRIPT';
         }
         // Objekt-ID aus dem Text holen, z. B. Skriptpfad ".../12345.ips.php" oder "#12345"
-        if ($oid == 0 && preg_match('/(?:\/|\\\\|#|ID\s?)(\d{5})(?:\.ips\.php|\b)/', $text, $m) && IPS_ObjectExists((int) $m[1])) {
-            $oid = (int) $m[1];
+        if ($oid == 0 && ($guess = $this->GuessObjectID($senderText, $text)) > 0) {
+            $oid = $guess;
             if (IPS_ScriptExists($oid)) {
                 $topic = 'SCRIPT';
             }

@@ -45,6 +45,18 @@ class MeldeprotokollCCU extends MeldezentraleBase
         return 'CCU / RaspberryMatic';
     }
 
+    /** Zusaetzlich: Seriennummer am Textende (" · 000A1B2C3") -> Homematic-Instanz */
+    protected function GuessObjectID(string $source, string $text): int
+    {
+        if (preg_match('/^([A-Za-z0-9]{8,})$/', $source, $m) || preg_match('/ · ([A-Za-z0-9]{8,})$/', $text, $m)) {
+            $id = $this->DeviceInstanceID($m[1]);
+            if ($id > 0) {
+                return $id;
+            }
+        }
+        return parent::GuessObjectID($source, $text);
+    }
+
     protected function TileTitle(): string
     {
         return 'Meldungen CCU';
@@ -290,6 +302,13 @@ class MeldeprotokollCCU extends MeldezentraleBase
 
     private function RaiseCode(string $serial, string $address, string $code, $value, int $vid = 0): void
     {
+        // STICKY_UNREACH/STICKY_SABOTAGE nicht doppelt melden, solange die eigentliche Stoerung aktiv ist
+        if (strpos($code, 'STICKY_') === 0 && in_array('HM:' . $serial . ':' . substr($code, 7), $this->ActiveKeys('HM:' . $serial . ':'))) {
+            return;
+        }
+        if (in_array('STICKY_' . $code, array_keys(self::CODES))) {
+            $this->ClearActive('HM:' . $serial . ':STICKY_' . $code);
+        }
         $def = self::CODES[$code] ?? null;
         if ($def === null) {
             $def = strpos($code, 'ERROR') === 0
@@ -300,8 +319,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
         if (!is_bool($value) && !in_array($code, ['DUTY_CYCLE']) && !is_null($value) && (string) $value !== '1') {
             $text .= ' (Wert ' . ($vid > 0 ? GetValueFormatted($vid) : (string) $value) . ')';
         }
-        $text .= ' · ' . $serial;
-        $this->SetActive('HM:' . $serial . ':' . $code, $def[0], $def[1], $this->DeviceLabel($serial), $text, null, $this->DeviceInstanceID($serial));
+        $this->SetActive('HM:' . $serial . ':' . $code, $def[0], $def[1], $this->DeviceLabel($serial), $text, null, $this->DeviceInstanceID($serial), $serial);
     }
 
     private function HeldByVariable(string $key): bool

@@ -191,6 +191,7 @@
               + '<div class="ico"><i class="fa-light ' + (TOPIC_ICON[e.topic] || SEV_ICON[e.sev]) + '"></i></div>'
               + '<div><div class="meta"><span>' + fmt(e.ts) + '</span><span>' + esc(data.severities[e.sev]) + ' · ' + esc(data.topics[e.topic]) + '</span>'
               + (e.oid ? '<span>ID ' + e.oid + '</span>' : '')
+              + (e.serial ? '<span>SN ' + esc(e.serial) + '</span>' : '')
               + (state.view === 'log' && e.state === 'active' ? '<span class="badge">aktiv</span>' : '')
               + (state.view === 'log' && e.state === 'resolved' && e.sev !== 'SUCCESS' ? '<span class="badge">behoben</span>' : '')
               + '</div><div><span class="src">' + esc(e.source) + '</span>' + (e.count > 1 ? '<span class="cnt">' + e.count + '×</span>' : '') + '</div>'

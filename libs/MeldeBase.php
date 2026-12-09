@@ -121,11 +121,33 @@ abstract class MeldezentraleBase extends IPSModule
         }
         $this->RegisterVariableInteger('Action', 'Meldungen', 'Meldezentrale.Aktion', 19);
         $this->EnableAction('Action');
+        $this->SetupVisuSettings();
         $this->SetupStructure();
         $this->RegisterWebHook();
 
         $this->WithStore(function (array &$store) {
             $this->Prune($store);
+            // Objekt-ID fuer aeltere Eintraege nachtragen
+            foreach ($store['entries'] as &$e) {
+                if (empty($e['serial']) && preg_match('/^(.*) · ([A-Za-z0-9]{8,})$/s', (string) $e['text'], $sm)) {
+                    $e['text'] = $sm[1];
+                    $e['serial'] = $sm[2];
+                }
+                if (empty($e['oid'])) {
+                    $e['oid'] = $this->GuessObjectID((string) $e['source'], (string) $e['text']);
+                }
+            }
+            unset($e);
+            foreach ($store['active'] as &$a) {
+                if (empty($a['serial']) && preg_match('/^(.*) · ([A-Za-z0-9]{8,})$/s', (string) $a['text'], $sm)) {
+                    $a['text'] = $sm[1];
+                    $a['serial'] = $sm[2];
+                }
+                if (empty($a['oid'])) {
+                    $a['oid'] = $this->GuessObjectID((string) $a['source'], (string) $a['text']);
+                }
+            }
+            unset($a);
             return true;
         });
         $this->RefreshOutputs();
@@ -138,6 +160,18 @@ abstract class MeldezentraleBase extends IPSModule
     }
 
     public function RequestAction($Ident, $Value)
+    {
+        $this->SendDebug('RequestAction', $Ident . ' = ' . json_encode($Value), 0);
+        try {
+            $this->DoAction((string) $Ident, $Value);
+        } catch (Throwable $e) {
+            // sichtbar im Meldungsfenster von Symcon
+            $this->LogMessage('Aktion ' . $Ident . ' fehlgeschlagen: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')', KL_ERROR);
+            throw $e;
+        }
+    }
+
+    private function DoAction(string $Ident, $Value): void
     {
         switch ($Ident) {
             case 'Ack':
@@ -153,16 +187,33 @@ abstract class MeldezentraleBase extends IPSModule
                 $this->ClearLog();
                 break;
             case 'Action':
+                $this->SetValue('Action', (int) $Value);
                 if ((int) $Value == 1) {
                     $this->AcknowledgeAll();
                 } elseif ((int) $Value == 2) {
                     $this->ClearLog();
                 }
                 break;
+            case 'ShowSeverity':
+            case 'ShowTopic':
+                $this->SetValue($Ident, (int) $Value);
+                $this->RefreshOutputs();
+                break;
+            case 'ShowActiveOnly':
+                $this->SetValue($Ident, (bool) $Value);
+                $this->RefreshOutputs();
+                break;
             case 'Refresh':
                 $this->RefreshOutputs();
                 break;
             default:
+                // Schalter "Loggen: ..." -> Eigenschaft der Instanz setzen (gleicher Wert wie im Konfigurationsformular)
+                if (preg_match('/^(LogSev|LogTopic)_[A-Z]+$/', $Ident) && @IPS_GetProperty($this->InstanceID, $Ident) !== false) {
+                    $this->SetValue($Ident, (bool) $Value);
+                    IPS_SetProperty($this->InstanceID, $Ident, (bool) $Value);
+                    IPS_ApplyChanges($this->InstanceID);
+                    break;
+                }
                 $this->HandleAction((string) $Ident, $Value);
         }
     }
@@ -342,7 +393,7 @@ abstract class MeldezentraleBase extends IPSModule
     }
 
     /** Einfaches Ereignis protokollieren */
-    protected function AddEntry(string $sev, string $topic, string $source, string $text, string $key = '', string $state = 'event', ?int $ts = null, int $oid = 0): bool
+    protected function AddEntry(string $sev, string $topic, string $source, string $text, string $key = '', string $state = 'event', ?int $ts = null, int $oid = 0, string $serial = ''): bool
     {
         if (!$this->ShouldLog($sev, $topic, $source, $text)) {
             return false;
@@ -350,7 +401,7 @@ abstract class MeldezentraleBase extends IPSModule
         $ts = $ts ?: time();
         $dedup = $this->ReadPropertyInteger('DedupSeconds');
         $entry = null;
-        $this->WithStore(function (array &$store) use ($sev, $topic, $source, $text, $key, $state, $ts, $dedup, $oid, &$entry) {
+        $this->WithStore(function (array &$store) use ($sev, $topic, $source, $text, $key, $state, $ts, $dedup, $oid, $serial, &$entry) {
             // Gleiche Meldung kurz hintereinander zusammenfassen
             if ($dedup > 0 && $state == 'event') {
                 for ($i = count($store['entries']) - 1; $i >= 0 && $i >= count($store['entries']) - 50; $i--) {
@@ -365,7 +416,7 @@ abstract class MeldezentraleBase extends IPSModule
                     unset($e);
                 }
             }
-            $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, $state, $ts, $oid);
+            $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, $state, $ts, $oid, $serial);
             $store['entries'][] = $entry;
             $this->Prune($store);
             return true;
@@ -378,14 +429,14 @@ abstract class MeldezentraleBase extends IPSModule
     }
 
     /** Zustand setzen. Gibt true zurueck, wenn er neu ist. */
-    protected function SetActive(string $key, string $sev, string $topic, string $source, string $text, ?int $ts = null, int $oid = 0): bool
+    protected function SetActive(string $key, string $sev, string $topic, string $source, string $text, ?int $ts = null, int $oid = 0, string $serial = ''): bool
     {
         if (!$this->ShouldLog($sev, $topic, $source, $text)) {
             return false;
         }
         $ts = $ts ?: time();
         $entry = null;
-        $this->WithStore(function (array &$store) use ($key, $sev, $topic, $source, $text, $ts, $oid, &$entry) {
+        $this->WithStore(function (array &$store) use ($key, $sev, $topic, $source, $text, $ts, $oid, $serial, &$entry) {
             if (isset($store['active'][$key])) {
                 // Schon aktiv: nur Text/Schweregrad aktualisieren
                 $a = &$store['active'][$key];
@@ -396,7 +447,7 @@ abstract class MeldezentraleBase extends IPSModule
                 $a['sev'] = $sev;
                 return true;
             }
-            $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, 'active', $ts, $oid);
+            $entry = $this->MakeEntry($store, $sev, $topic, $source, $text, $key, 'active', $ts, $oid, $serial);
             $store['entries'][] = $entry;
             $store['active'][$key] = $entry;
             $this->Prune($store);
@@ -430,7 +481,7 @@ abstract class MeldezentraleBase extends IPSModule
             }
             unset($e);
             if ($text != '' && $this->ShouldLog('SUCCESS', $old['topic'], $old['source'], $text)) {
-                $entry = $this->MakeEntry($store, 'SUCCESS', $old['topic'], $old['source'], $text, $key, 'resolved', time(), (int) ($old['oid'] ?? 0));
+                $entry = $this->MakeEntry($store, 'SUCCESS', $old['topic'], $old['source'], $text, $key, 'resolved', time(), (int) ($old['oid'] ?? 0), (string) ($old['serial'] ?? ''));
                 $entry['ack'] = true;
                 $store['entries'][] = $entry;
                 $this->Prune($store);
@@ -460,7 +511,7 @@ abstract class MeldezentraleBase extends IPSModule
         return $keys;
     }
 
-    private function MakeEntry(array &$store, string $sev, string $topic, string $source, string $text, string $key, string $state, int $ts, int $oid = 0): array
+    private function MakeEntry(array &$store, string $sev, string $topic, string $source, string $text, string $key, string $state, int $ts, int $oid = 0, string $serial = ''): array
     {
         $store['seq'] = ($store['seq'] ?? 0) + 1;
         return [
@@ -473,6 +524,7 @@ abstract class MeldezentraleBase extends IPSModule
             'key'    => $key,
             'state'  => $state,
             'oid'    => $oid,
+            'serial' => $serial,
             'count'  => 1,
             'ack'    => in_array($sev, ['SUCCESS', 'NOTIFY'])
         ];
@@ -583,7 +635,68 @@ abstract class MeldezentraleBase extends IPSModule
         } else {
             $this->SetIfChanged('MessageList', $html);
         }
-        $this->UpdateVisualizationValue(json_encode($this->BuildVisuPayload($store)));
+        try {
+            $this->UpdateVisualizationValue(json_encode($this->BuildVisuPayload($store)));
+        } catch (Throwable $e) {
+            $this->SendDebug('Visu', $e->getMessage(), 0);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Schalter fuer WebFront / Visu: Anzeige-Filter und Log-Auswahl
+    // ---------------------------------------------------------------------
+
+    private function SetupVisuSettings(): void
+    {
+        if (!IPS_VariableProfileExists('Meldezentrale.Schweregrad')) {
+            IPS_CreateVariableProfile('Meldezentrale.Schweregrad', 1);
+            IPS_SetVariableProfileAssociation('Meldezentrale.Schweregrad', 0, 'Alle', '', -1);
+            $i = 1;
+            foreach (self::SEVERITIES as $label) {
+                IPS_SetVariableProfileAssociation('Meldezentrale.Schweregrad', $i++, $label, '', -1);
+            }
+        }
+        if (!IPS_VariableProfileExists('Meldezentrale.Thema')) {
+            IPS_CreateVariableProfile('Meldezentrale.Thema', 1);
+            IPS_SetVariableProfileAssociation('Meldezentrale.Thema', 0, 'Alle', '', -1);
+            $i = 1;
+            foreach (self::TOPICS as $label) {
+                IPS_SetVariableProfileAssociation('Meldezentrale.Thema', $i++, $label, '', -1);
+            }
+        }
+        // Anzeige
+        $this->RegisterVariableInteger('ShowSeverity', 'Anzeige: Schweregrad', 'Meldezentrale.Schweregrad', 30);
+        $this->EnableAction('ShowSeverity');
+        $this->RegisterVariableInteger('ShowTopic', 'Anzeige: Thema', 'Meldezentrale.Thema', 31);
+        $this->EnableAction('ShowTopic');
+        $this->RegisterVariableBoolean('ShowActiveOnly', 'Anzeige: Nur aktive Störungen', '~Switch', 32);
+        $this->EnableAction('ShowActiveOnly');
+        // Loggen (gespiegelt aus der Instanz-Konfiguration)
+        $pos = 40;
+        foreach (self::SEVERITIES as $code => $label) {
+            $this->RegisterVariableBoolean('LogSev_' . $code, 'Loggen: ' . $label, '~Switch', $pos++);
+            $this->EnableAction('LogSev_' . $code);
+            $this->SetValue('LogSev_' . $code, $this->ReadPropertyBoolean('LogSev_' . $code));
+        }
+        foreach (self::TOPICS as $code => $label) {
+            $this->RegisterVariableBoolean('LogTopic_' . $code, 'Loggen: Thema ' . $label, '~Switch', $pos++);
+            $this->EnableAction('LogTopic_' . $code);
+            $this->SetValue('LogTopic_' . $code, $this->ReadPropertyBoolean('LogTopic_' . $code));
+        }
+    }
+
+    /** Anzeige-Filter aus den Variablen (fuer die Meldungsliste) */
+    private function ListFilter(): array
+    {
+        $sevIdx = (int) @$this->GetValue('ShowSeverity');
+        $topicIdx = (int) @$this->GetValue('ShowTopic');
+        $sevs = array_keys(self::SEVERITIES);
+        $topics = array_keys(self::TOPICS);
+        return [
+            'sev'    => $sevIdx > 0 ? ($sevs[$sevIdx - 1] ?? '') : '',
+            'topic'  => $topicIdx > 0 ? ($topics[$topicIdx - 1] ?? '') : '',
+            'active' => (bool) @$this->GetValue('ShowActiveOnly')
+        ];
     }
 
     // ---------------------------------------------------------------------
@@ -671,6 +784,7 @@ abstract class MeldezentraleBase extends IPSModule
 
     protected function ProcessHookData()
     {
+        $this->SendDebug('WebHook', json_encode($_GET), 0);
         $action = $_GET['a'] ?? '';
         $id = (int) ($_GET['id'] ?? 0);
         switch ($action) {
@@ -699,8 +813,16 @@ abstract class MeldezentraleBase extends IPSModule
         $hook = $this->HookPath();
         $btn = 'display:inline-block;padding:2px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.5);color:inherit;text-decoration:none;font-size:.9em';
         $rows = '';
+        $f = $this->ListFilter();
+        $source = $f['active'] ? array_values($store['active']) : $store['entries'];
+        usort($source, function ($a, $b) {
+            return [$a['ts'], $a['id']] <=> [$b['ts'], $b['id']];
+        });
+        $source = array_values(array_filter($source, function ($e) use ($f) {
+            return ($f['sev'] == '' || $e['sev'] == $f['sev']) && ($f['topic'] == '' || $e['topic'] == $f['topic']);
+        }));
         // neueste zuerst
-        foreach (array_reverse(array_slice($store['entries'], -$limit)) as $e) {
+        foreach (array_reverse(array_slice($source, -$limit)) as $e) {
             $c = $colors[$e['sev']];
             $state = $e['state'] == 'active' ? ' <b>(aktiv)</b>' : '';
             $count = $e['count'] > 1 ? ' <b>' . $e['count'] . '×</b>' : '';
@@ -712,20 +834,21 @@ abstract class MeldezentraleBase extends IPSModule
                 . '<td style="color:' . $c . ';font-weight:bold">' . self::SEVERITIES[$e['sev']] . '</td>'
                 . '<td>' . self::TOPICS[$e['topic']] . '</td>'
                 . '<td>' . $oid . '</td>'
+                . '<td style="font-family:monospace">' . htmlspecialchars((string) ($e['serial'] ?? '')) . '</td>'
                 . '<td>' . htmlspecialchars($e['source']) . '</td>'
                 . '<td>' . htmlspecialchars($e['text']) . $count . $state . '</td>'
                 . '<td style="white-space:nowrap">' . $act . '</td></tr>';
         }
         if ($rows == '') {
-            $rows = '<tr><td colspan="7" style="opacity:.6">Keine Meldungen</td></tr>';
+            $rows = '<tr><td colspan="8" style="opacity:.6">Keine Meldungen</td></tr>';
         }
         // Buttons: erster Tap beim Loeschen fragt nach, Aktion laeuft per WebHook im Hintergrund
         $script = '<script>function mz(a,c){if(c&&!a.dataset.s){a.dataset.s=1;a.textContent="Sicher?";a.style.background="#e53935";a.style.color="#fff";'
             . 'setTimeout(function(){delete a.dataset.s;a.textContent="Löschen";a.style.background="";a.style.color="";},3000);return false;}'
-            . 'fetch(a.href,{credentials:"include"}).then(function(){var r=a.closest("tr");if(r){r.style.opacity=.4;}});return false;}</script>';
+            . 'var i=new Image();i.src=a.href+"&t="+Date.now();var r=a.closest("tr");if(r){r.style.opacity=.4;}a.textContent="…";return false;}</script>';
         $all = '<div style="margin-bottom:6px"><a href="' . $hook . '?a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a></div>';
         return $script . $all . '<table style="width:100%;border-collapse:collapse;font-size:.9em">'
-            . '<tr style="text-align:left;opacity:.7"><th>Datum / Uhrzeit</th><th>Schweregrad</th><th>Thema</th><th>ID</th><th>Quelle</th><th>Meldung</th><th></th></tr>'
+            . '<tr style="text-align:left;opacity:.7"><th>Datum / Uhrzeit</th><th>Schweregrad</th><th>Thema</th><th>ID</th><th>Seriennr.</th><th>Quelle</th><th>Meldung</th><th></th></tr>'
             . str_replace('<td>', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25)">', str_replace('<td style="', '<td style="padding:3px 6px;border-bottom:1px solid rgba(128,128,128,.25);', $rows))
             . '</table>';
     }
@@ -873,6 +996,26 @@ abstract class MeldezentraleBase extends IPSModule
             ['type' => 'Button', 'caption' => 'Alle quittieren', 'onClick' => 'IPS_RequestAction($id, "AckAll", true);'],
             ['type' => 'Button', 'caption' => 'Protokoll leeren', 'confirm' => 'Wirklich alle Einträge löschen? Aktive Störungen bleiben erhalten.', 'onClick' => 'IPS_RequestAction($id, "Clear", true);']
         ];
+    }
+
+    /** Objekt-ID aus Quelle/Text ermitteln (z. B. "#12345", "ID 12345", Skriptpfad ".../12345.ips.php") */
+    protected function GuessObjectID(string $source, string $text): int
+    {
+        if (preg_match_all('/(?:^|[\/\\#\s(]|ID\s?)([1-5]\d{4})(?:\.ips\.php|\b)/', $source . ' ' . $text, $m)) {
+            foreach ($m[1] as $cand) {
+                if (IPS_ObjectExists((int) $cand)) {
+                    return (int) $cand;
+                }
+            }
+        }
+        // Objekt ueber den Namen finden ("Name (Raum)")
+        if (preg_match('/^(.+?) \((.+)\)$/', $source, $n)) {
+            $id = @IPS_GetObjectIDByName($n[1], (int) @IPS_GetObjectIDByName($n[2], 0));
+            if ($id) {
+                return (int) $id;
+            }
+        }
+        return 0;
     }
 
     /** Name eines Objekts mit uebergeordnetem Objekt (meist Raum) */
