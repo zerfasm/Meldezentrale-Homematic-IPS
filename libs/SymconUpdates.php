@@ -213,7 +213,7 @@ trait SymconUpdates
         $out = '<script>function mzu(a){var i=new Image();i.src=a.href+"&t="+Date.now();a.textContent="✓ wird geprüft";return false;}</script>'
             . '<div style="font-weight:bold;margin-bottom:6px">Updates IP-Symcon <span style="opacity:.6;font-weight:normal;font-size:.85em">· zuletzt geprüft '
             . (!empty($data['checked']) ? date('d.m.Y H:i', $data['checked']) : '–') . '</span> '
-            . '<a href="' . $this->HookPath() . '?a=updcheck" onclick="return mzu(this)" style="' . $btn . ';font-weight:normal;margin-left:6px">Jetzt prüfen</a></div>';
+            . '<a href="' . $this->HookBase() . 'a=updcheck" onclick="return mzu(this)" style="' . $btn . ';font-weight:normal;margin-left:6px">Jetzt prüfen</a></div>';
 
         // IP-Symcon je Kanal
         $k = $data['kernel'] ?? [];

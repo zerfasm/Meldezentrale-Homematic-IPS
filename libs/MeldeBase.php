@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/Structure.php';
+require_once __DIR__ . '/HookSecurity.php';
 
 /**
  * Gemeinsame Basis fuer beide Meldeprotokolle (IP-Symcon und CCU).
@@ -12,6 +13,8 @@ require_once __DIR__ . '/Structure.php';
  */
 abstract class MeldezentraleBase extends IPSModule
 {
+    use MeldezentraleHookSecurity;
+
     // Schweregrade: Code => Bezeichnung
     public const SEVERITIES = [
         'ERROR'   => 'Fehler',
@@ -61,6 +64,7 @@ abstract class MeldezentraleBase extends IPSModule
     public function Create()
     {
         parent::Create();
+        $this->RegisterHookToken();
 
         // Speicherung
         $this->RegisterPropertyInteger('MaxEntries', 1000);
@@ -379,6 +383,12 @@ abstract class MeldezentraleBase extends IPSModule
     }
 
     /** Weitere WebHook-Aktionen der abgeleiteten Module. true = erledigt */
+    /** Zusaetzliche erlaubte WebHook-Aktionen der Unterklasse */
+    protected function ExtraHookActions(): array
+    {
+        return [];
+    }
+
     protected function ExtraHookAction(string $action): bool
     {
         return false;
@@ -919,15 +929,24 @@ abstract class MeldezentraleBase extends IPSModule
 
     protected function ProcessHookData()
     {
-        $this->SendDebug('WebHook', json_encode($_GET), 0);
-        $action = $_GET['a'] ?? '';
-        $id = (int) ($_GET['id'] ?? 0);
+        $action = $this->HookCheck(array_merge(['ack', 'del', 'ackall', 'restore'], $this->ExtraHookActions()));
+        if ($action === null) {
+            return;
+        }
+        $id = $this->HookInt('id');
         switch ($action) {
             case 'ack':
-                $this->Acknowledge($id);
-                break;
             case 'del':
-                $this->DeleteEntry($id);
+                if ($id == 0) {
+                    http_response_code(400);
+                    echo 'ungültige ID';
+                    return;
+                }
+                if ($action == 'ack') {
+                    $this->Acknowledge($id);
+                } else {
+                    $this->DeleteEntry($id);
+                }
                 break;
             case 'ackall':
                 $this->AcknowledgeAll();
@@ -951,7 +970,7 @@ abstract class MeldezentraleBase extends IPSModule
     {
         $colors = ['ERROR' => '#e53935', 'WARNING' => '#f2b705', 'NOTIFY' => '#f08c2b', 'SUCCESS' => '#34a853', 'CUSTOM' => '#00a896'];
         $limit = max(1, $this->ReadPropertyInteger('ListEntries'));
-        $hook = $this->HookPath();
+        $hook = $this->HookBase();
         $btn = 'display:inline-block;padding:2px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.5);color:inherit;text-decoration:none;font-size:.9em';
         $rows = '';
         $f = $this->ListFilter();
@@ -981,8 +1000,8 @@ abstract class MeldezentraleBase extends IPSModule
             $state = $e['state'] == 'active' ? ' <b>(aktiv)</b>' : '';
             $count = $e['count'] > 1 ? ' <b>' . $e['count'] . '×</b>' : '';
             $oid = !empty($e['oid']) ? $e['oid'] : '';
-            $act = (!$e['ack'] ? '<a href="' . $hook . '?a=ack&id=' . $e['id'] . '" onclick="return mz(this)" style="' . $btn . '">OK</a> ' : '')
-                . '<a href="' . $hook . '?a=del&id=' . $e['id'] . '" onclick="return mz(this,1)" style="' . $btn . '">Löschen</a>';
+            $act = (!$e['ack'] ? '<a href="' . $hook . 'a=ack&id=' . $e['id'] . '" onclick="return mz(this)" style="' . $btn . '">OK</a> ' : '')
+                . '<a href="' . $hook . 'a=del&id=' . $e['id'] . '" onclick="return mz(this,1)" style="' . $btn . '">Löschen</a>';
             $sevRank = array_search($e['sev'], ['ERROR', 'WARNING', 'NOTIFY', 'CUSTOM', 'SUCCESS']);
             $rows .= '<tr style="border-left:4px solid ' . $c . '">'
                 . '<td style="white-space:nowrap" data-s="' . ($e['ts'] * 10000 + $e['id'] % 10000) . '">' . date('d.m.Y H:i:s', $e['ts']) . '</td>'
@@ -1001,11 +1020,11 @@ abstract class MeldezentraleBase extends IPSModule
         $script = '<script>function mz(a,c){if(c&&!a.dataset.s){a.dataset.s=1;a.textContent="Sicher?";a.style.background="#e53935";a.style.color="#fff";'
             . 'setTimeout(function(){delete a.dataset.s;a.textContent="Löschen";a.style.background="";a.style.color="";},3000);return false;}'
             . 'var i=new Image();i.src=a.href+"&t="+Date.now();var r=a.closest("tr");if(r){r.style.opacity=.4;}var t=a.textContent;a.textContent="✓ erledigt";setTimeout(function(){a.textContent=t;},2500);return false;}</script>';
-        $all = '<div style="margin-bottom:6px"><a href="' . $hook . '?a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a>';
+        $all = '<div style="margin-bottom:6px"><a href="' . $hook . 'a=ackall" onclick="return mz(this)" style="' . $btn . '">Alle quittieren</a>';
         $nd = count($store['dismissed'] ?? []);
         if ($nd > 0) {
             $all .= ' <span style="opacity:.7;margin-left:8px">' . $nd . ' gelöschte Störung' . ($nd > 1 ? 'en' : '') . ' ausgeblendet (besteh' . ($nd > 1 ? 'en' : 't') . ' noch und zähl' . ($nd > 1 ? 'en' : 't') . ' bei „Aktive Störungen“ mit, bis behoben)</span> '
-                . '<a href="' . $hook . '?a=restore" onclick="return mz(this)" style="' . $btn . '">Wieder anzeigen</a>';
+                . '<a href="' . $hook . 'a=restore" onclick="return mz(this)" style="' . $btn . '">Wieder anzeigen</a>';
         }
         $all .= '</div>';
         return $script . $all . '<table class="mzsort" data-key="list' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">'

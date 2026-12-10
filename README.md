@@ -68,6 +68,8 @@ Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen`
 
 `Aktive Störungen`, `Aktive Fehler`, `Batterie-Servicemeldungen (LOWBAT)`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und im Ordner Servicemeldungen die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
 
+**Sicherheit der Buttons:** Jede Instanz (Meldeprotokolle, Batteriemonitor, Systemprüfung) hat einen zufälligen geheimen Schlüssel. Er steckt in jedem Button-Link der Listen. Der WebHook führt eine Aktion nur mit dem richtigen Schlüssel aus, sonst antwortet er mit 403. Wer nur die Hook-Adresse kennt (im LAN oder über Symcon Connect), kann also nichts auslösen. Erlaubt sind nur die Aktionen der Buttons, IDs und Seriennummern werden streng geprüft, und der Hook gibt keine Daten heraus, nur „OK“. „Jetzt prüfen“ (Firmware, Updates) läuft höchstens einmal pro Minute. Neuen Schlüssel erzeugen, falls ein Link weitergegeben wurde: `MZC_NewHookToken($id)` (bzw. `MZS_`, `MZB_`, `MZY_`). Die Listen werden dann neu gezeichnet, alte Links funktionieren nicht mehr.
+
 ## Batteriemonitor
 
 Dritte Instanz **Batteriemonitor** (Präfix `MZB_`). Sie legt im Ordner Servicemeldungen zwei Variablen an:

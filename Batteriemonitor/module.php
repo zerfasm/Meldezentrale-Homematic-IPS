@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../libs/Structure.php';
+require_once __DIR__ . '/../libs/HookSecurity.php';
 
 /**
  * Batteriemonitor fuer Homematic (BidCos und HmIP)
@@ -13,6 +14,8 @@ require_once __DIR__ . '/../libs/Structure.php';
  */
 class Batteriemonitor extends IPSModule
 {
+    use MeldezentraleHookSecurity;
+
     private const HM_SOCKET = '{A151ECE9-D733-4FB9-AA15-7F7DD10C58AF}';
     private const HM_DEVICE = '{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}';
     private const ARCHIVE = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
@@ -46,6 +49,7 @@ class Batteriemonitor extends IPSModule
     public function Create()
     {
         parent::Create();
+        $this->RegisterHookToken();
 
         $this->RegisterPropertyFloat('JumpThreshold', 0.3);
         $this->RegisterPropertyBoolean('EnableArchive', true);
@@ -920,7 +924,7 @@ class Batteriemonitor extends IPSModule
     {
         $colors = ['low' => '#e53935', 'watch' => '#f2b705', 'ok' => '#34a853'];
         $labels = ['low' => 'schwach', 'watch' => 'beobachten', 'ok' => 'OK'];
-        $hook = $this->HookPath();
+        $hook = $this->HookBase();
         $td = '<td style="' . self::CSS_TD . '">';
         $muted = '<span style="opacity:.55">';
 
@@ -998,9 +1002,9 @@ class Batteriemonitor extends IPSModule
                 . $tdS($r['last'] ?: '') . $last . '</td>'
                 . $tdS($r['lastLife'] ?? '') . $life . '</td>'
                 . $tdS($r['state'] == 'low' ? 0 : ($r['fcDays'] ?? '')) . $fc . '</td>'
-                . $td . '<a href="' . $hook . '?a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> '
+                . $td . '<a href="' . $hook . 'a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> '
                 . '<a href="#" onclick="return mzbHist' . $this->InstanceID . '(\'' . htmlspecialchars($r['serial'], ENT_QUOTES) . '\')" style="' . self::CSS_BTN . '">Historie (' . ($histCount[$r['serial']] ?? 0) . ')</a> '
-                . '<a href="' . $hook . '?a=exclude&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Ausblenden\')" style="' . self::CSS_BTN . '" title="Gerät aus der Batterieliste entfernen">Ausblenden</a></td>'
+                . '<a href="' . $hook . 'a=exclude&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Ausblenden\')" style="' . self::CSS_BTN . '" title="Gerät aus der Batterieliste entfernen">Ausblenden</a></td>'
                 . '</tr>';
         }
         if ($html == '') {
@@ -1205,7 +1209,7 @@ class Batteriemonitor extends IPSModule
             . 'var tds=function(v){return \'<td style="' . self::CSS_TD . '" data-s="\'+v+\'">\';};'
             . 'var h=\'<table class="mzsort" data-key="dev' . $i . '" style="width:100%;border-collapse:collapse;font-size:.9em"><tr style="text-align:left;opacity:.7"><th>Datum</th><th>Spannung vorher → nachher</th><th>Gehalten</th><th>Erkannt durch</th><th></th></tr>\';'
             . 'for(var k=0;k<l.length;k++){h+="<tr>"+tds(l[k].t)+mzbE(l[k].d)+"</td>"+td+mzbE(l[k].v)+"</td>"+tds(l[k].g)+mzbE(l[k].l)+"</td>"+td+mzbE(l[k].s)+"</td>"'
-            . '+td+\'<a href="' . $this->HookPath() . '?a=del&id=\'+l[k].id+\'" onclick="return mzb(this,\\\'Löschen\\\')" style="' . self::CSS_BTN . '">Löschen</a></td></tr>\';}'
+            . '+td+\'<a href="' . $this->HookBase() . 'a=del&id=\'+l[k].id+\'" onclick="return mzb(this,\\\'Löschen\\\')" style="' . self::CSS_BTN . '">Löschen</a></td></tr>\';}'
             . 'if(!l.length){h+="<tr>"+td+"Noch keine Batteriewechsel erfasst</td></tr>";}'
             . 'document.getElementById("mzbHistT' . $i . '").textContent="Wechsel-Historie: "+(MZB' . $i . '.n[sn]||sn);'
             . 'document.getElementById("mzbHistB' . $i . '").innerHTML=h+"</table>";if(window.mzSortInit)mzSortInit();'
@@ -1232,7 +1236,7 @@ class Batteriemonitor extends IPSModule
         });
         $td = '<td style="' . self::CSS_TD . '">';
         $muted = '<span style="opacity:.55">';
-        $hook = $this->HookPath();
+        $hook = $this->HookBase();
         $fmt = function ($v) {
             return $v === null ? '?' : number_format((float) $v, 2, ',', '') . ' V';
         };
@@ -1251,7 +1255,7 @@ class Batteriemonitor extends IPSModule
                 . $td . $volt . '</td>'
                 . '<td style="' . self::CSS_TD . '" data-s="' . ($h['days'] === null ? -1 : (int) $h['days']) . '">' . $days . '</td>'
                 . $td . '<span style="' . self::CSS_TAG . '">' . htmlspecialchars($h['source']) . '</span></td>'
-                . $td . '<a href="' . $hook . '?a=del&id=' . $h['id'] . '" onclick="return mzb(this,\'Löschen\')" style="' . self::CSS_BTN . '">Löschen</a></td>'
+                . $td . '<a href="' . $hook . 'a=del&id=' . $h['id'] . '" onclick="return mzb(this,\'Löschen\')" style="' . self::CSS_BTN . '">Löschen</a></td>'
                 . '</tr>';
         }
         if ($html == '') {
@@ -1264,7 +1268,7 @@ class Batteriemonitor extends IPSModule
     /** Auswahlfeld fuer fehlenden Batterietyp direkt in der Liste */
     private function BatterySelect(string $serial): string
     {
-        $h = '<select onchange="if(this.value){var i=new Image();i.src=\'' . $this->HookPath() . '?a=setbat&serial=' . urlencode($serial) . '&bat=\'+encodeURIComponent(this.value)+\'&t=\'+Date.now();this.disabled=true;}" '
+        $h = '<select onchange="if(this.value){var i=new Image();i.src=\'' . $this->HookBase() . 'a=setbat&serial=' . urlencode($serial) . '&bat=\'+encodeURIComponent(this.value)+\'&t=\'+Date.now();this.disabled=true;}" '
             . 'style="font:inherit;padding:1px 4px;border-radius:6px;border:1px solid #f2b705"><option value="">? wählen</option>';
         foreach (self::BATTERY_OPTIONS as $b) {
             $h .= '<option>' . htmlspecialchars($b) . '</option>';
@@ -1390,34 +1394,42 @@ class Batteriemonitor extends IPSModule
 
     protected function ProcessHookData()
     {
-        $this->SendDebug('WebHook', json_encode($_GET), 0);
+        $action = $this->HookCheck(['changed', 'del', 'exclude', 'setbat']);
+        if ($action === null) {
+            return;
+        }
+        $serial = $this->HookSerial('serial');
+        $id = $this->HookInt('id');
+        $bat = $_GET['bat'] ?? '';
+        $ok = ($action == 'del') ? $id > 0 : ($serial != '' && isset($this->Devices()[$serial]));
+        if ($action == 'setbat' && !(is_string($bat) && in_array($bat, self::BATTERY_OPTIONS, true))) {
+            $ok = false;
+        }
+        if (!$ok) {
+            http_response_code(400);
+            echo 'ungültige Angaben';
+            return;
+        }
         try {
-            switch ($_GET['a'] ?? '') {
+            switch ($action) {
                 case 'changed':
-                    $this->BatteryChanged((string) ($_GET['serial'] ?? ''));
+                    $this->BatteryChanged($serial);
                     break;
                 case 'del':
-                    $this->DeleteHistoryEntry((int) ($_GET['id'] ?? 0));
+                    $this->DeleteHistoryEntry($id);
                     break;
                 case 'exclude':
-                    $this->ExcludeDevice((string) ($_GET['serial'] ?? ''));
+                    $this->ExcludeDevice($serial);
                     break;
                 case 'setbat':
-                    $bat = (string) ($_GET['bat'] ?? '');
-                    if (in_array($bat, self::BATTERY_OPTIONS)) {
-                        $this->SetBattery((string) ($_GET['serial'] ?? ''), $bat);
-                    }
+                    $this->SetBattery($serial, $bat);
                     break;
-                default:
-                    http_response_code(400);
-                    echo 'unbekannte Aktion';
-                    return;
             }
             echo 'OK';
         } catch (Throwable $e) {
             $this->LogMessage('Batteriemonitor: ' . $e->getMessage(), KL_ERROR);
             http_response_code(500);
-            echo $e->getMessage();
+            echo 'Fehler';
         }
     }
 

@@ -592,10 +592,18 @@ class MeldeprotokollCCU extends MeldezentraleBase
         return $this->ReadAttributeString('Firmware');
     }
 
+    protected function ExtraHookActions(): array
+    {
+        return ['fwcheck'];
+    }
+
     protected function ExtraHookAction(string $action): bool
     {
         if ($action == 'fwcheck') {
-            $this->CheckFirmware();
+            // fragt eQ-3 und GitHub ab: hoechstens einmal pro Minute
+            if ($this->HookCooldown('fwcheck', 60)) {
+                $this->CheckFirmware();
+            }
             return true;
         }
         return false;
@@ -718,11 +726,11 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $btn = 'display:inline-block;padding:2px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.5);color:inherit;text-decoration:none;font-size:.9em;white-space:nowrap';
         $tag = 'font-size:.8em;padding:0 6px;border-radius:8px;border:1px solid rgba(128,128,128,.6);margin-left:4px;opacity:.85';
         $td = '<td style="' . $css . '">';
-        $hook = $this->HookPath();
+        $hook = $this->HookBase();
         $out = '<script>function mzf(a){var i=new Image();i.src=a.href+"&t="+Date.now();a.textContent="✓ wird geprüft";return false;}</script>'
             . '<div style="font-weight:bold;margin-bottom:6px">Firmware-Updates <span style="opacity:.6;font-weight:normal;font-size:.85em">· zuletzt geprüft '
             . (!empty($data['checked']) ? date('d.m.Y H:i', $data['checked']) : '–') . '</span> '
-            . '<a href="' . $hook . '?a=fwcheck" onclick="return mzf(this)" style="' . $btn . ';font-weight:normal;margin-left:6px">Jetzt prüfen</a></div>';
+            . '<a href="' . $hook . 'a=fwcheck" onclick="return mzf(this)" style="' . $btn . ';font-weight:normal;margin-left:6px">Jetzt prüfen</a></div>';
 
         $ccu = $data['ccu'] ?? [];
         if ($this->ReadPropertyBoolean('FirmwareCCU')) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../libs/Structure.php';
 require_once __DIR__ . '/../libs/SymconUpdates.php';
+require_once __DIR__ . '/../libs/HookSecurity.php';
 
 /**
  * Systempruefung IP-Symcon
@@ -14,6 +15,8 @@ require_once __DIR__ . '/../libs/SymconUpdates.php';
  */
 class Systempruefung extends IPSModule
 {
+    use MeldezentraleHookSecurity;
+
     use SymconUpdates;
 
     private const WEBHOOK = '{015A6EB8-D6E5-4B93-B496-0D3F77AE9FE1}';
@@ -43,6 +46,7 @@ class Systempruefung extends IPSModule
     public function Create()
     {
         parent::Create();
+        $this->RegisterHookToken();
 
         $this->RegisterPropertyInteger('Interval', 5);
         foreach (array_keys(self::KINDS) as $k) {
@@ -432,7 +436,7 @@ class Systempruefung extends IPSModule
 
     private function HtmlList(array $list, array $count): string
     {
-        $hook = $this->HookPath();
+        $hook = $this->HookBase();
         $td = '<td style="' . self::CSS_TD . '">';
         $out = '<div style="font-weight:bold;margin-bottom:6px">Systemprüfung IP-Symcon <span style="opacity:.6;font-weight:normal;font-size:.85em">· zuletzt geprüft '
             . ($this->ReadAttributeInteger('LastCheck') ? date('d.m.Y H:i:s', $this->ReadAttributeInteger('LastCheck')) : '–') . '</span></div>';
@@ -445,10 +449,10 @@ class Systempruefung extends IPSModule
             $out .= '</div>';
         }
         $nIgn = count(json_decode($this->ReadAttributeString('Ignored'), true) ?: []);
-        $out .= '<div style="margin-bottom:6px"><a href="' . $hook . '?a=check" onclick="return mzy(this)" style="' . self::CSS_BTN . '">Jetzt prüfen</a>';
+        $out .= '<div style="margin-bottom:6px"><a href="' . $hook . 'a=check" onclick="return mzy(this)" style="' . self::CSS_BTN . '">Jetzt prüfen</a>';
         if ($nIgn > 0) {
             $out .= ' <span style="opacity:.7;margin-left:8px">' . $nIgn . ' ignorierte' . ($nIgn > 1 ? ' Objekte' : 's Objekt') . '</span> '
-                . '<a href="' . $hook . '?a=unignoreall" onclick="return mzy(this)" style="' . self::CSS_BTN . '">Ignorierte wieder prüfen</a>';
+                . '<a href="' . $hook . 'a=unignoreall" onclick="return mzy(this)" style="' . self::CSS_BTN . '">Ignorierte wieder prüfen</a>';
         }
         $out .= '</div>';
         $rows = '';
@@ -462,7 +466,7 @@ class Systempruefung extends IPSModule
                 . $td . htmlspecialchars($this->Name($f['id'])) . '</td>'
                 . $td . '<span style="opacity:.7">' . htmlspecialchars($this->Place($f['id'])) . '</span></td>'
                 . $td . htmlspecialchars($f['text']) . '</td>'
-                . $td . '<a href="' . $hook . '?a=ignore&id=' . $f['id'] . '" onclick="return mzy(this,1)" style="' . self::CSS_BTN . '" title="Objekt nicht mehr prüfen">Ignorieren</a></td>'
+                . $td . '<a href="' . $hook . 'a=ignore&id=' . $f['id'] . '" onclick="return mzy(this,1)" style="' . self::CSS_BTN . '" title="Objekt nicht mehr prüfen">Ignorieren</a></td>'
                 . '</tr>';
         }
         if ($rows == '') {
@@ -546,25 +550,34 @@ class Systempruefung extends IPSModule
 
     protected function ProcessHookData()
     {
-        $this->SendDebug('WebHook', json_encode($_GET), 0);
+        $action = $this->HookCheck(['check', 'ignore', 'updcheck', 'unignoreall']);
+        if ($action === null) {
+            return;
+        }
         try {
-            switch ($_GET['a'] ?? '') {
+            switch ($action) {
                 case 'check':
-                    $this->Check();
+                    if ($this->HookCooldown('check', 10)) {
+                        $this->Check();
+                    }
                     break;
                 case 'ignore':
-                    $this->Ignore((int) ($_GET['id'] ?? 0));
+                    $id = $this->HookInt('id');
+                    if ($id == 0) {
+                        http_response_code(400);
+                        echo 'ungültige ID';
+                        return;
+                    }
+                    $this->Ignore($id);
                     break;
                 case 'updcheck':
-                    $this->CheckUpdates();
+                    if ($this->HookCooldown('updcheck', 60)) {
+                        $this->CheckUpdates();
+                    }
                     break;
                 case 'unignoreall':
                     $this->UnignoreAll();
                     break;
-                default:
-                    http_response_code(400);
-                    echo 'unbekannte Aktion';
-                    return;
             }
             echo 'OK';
         } catch (Throwable $e) {
