@@ -135,6 +135,7 @@ Eigene Instanz **Funkqualitaet** (Präfix `MZR_`), Liste `Funkqualität Homemati
 - Empfang je Gerät in beide Richtungen: *Empfang Gerät* (RSSI_DEVICE, wie gut das Gerät die CCU hört) und *Empfang CCU* (RSSI_PEER). Gelesen über ReGa (Port 8181), sonst aus den RSSI-Variablen der Homematic-Instanzen.
 - Ampel: gut, mäßig (schlechter als −80 dBm), schlecht (schlechter als −90 dBm). Grenzen einstellbar. BidCos-Geräte liefern nicht immer beide Werte (dann „–“).
 - Duty Cycle der CCU (BidCos per XML-RPC, HmIP per DUTY_CYCLE_LEVEL) und der LAN-Gateways.
+- Schalter (Konfiguration und Visu „Anzeige: …“): Geräte ohne Empfangswert („kein Wert“) und Geräte ohne Symcon-Objekt (ohne ID, z. B. virtuelle Kanäle INT…, HMIP-RCV-50) ein- oder ausblenden. Standard: ausgeblendet. Zähler und Tagesbericht zählen dieselben Geräte wie die Liste.
 - Ist ein Gerät mehrere Prüfungen hintereinander schlecht, kommt ein Hinweis ins Meldeprotokoll CCU (abschaltbar).
 - `MZR_Update($id)`, `MZR_GetQuality($id)`.
 

@@ -31,6 +31,7 @@ class Funkqualitaet extends IPSModule
         $this->RegisterPropertyInteger('LimitMedium', -80);
         $this->RegisterPropertyInteger('LimitBad', -90);
         $this->RegisterPropertyBoolean('ShowUnknown', false);
+        $this->RegisterPropertyBoolean('ShowNoObject', false);
         $this->RegisterPropertyBoolean('ForwardToLog', true);
         $this->RegisterPropertyInteger('ForwardAfter', 3);
         $this->RegisterPropertyBoolean('UseServiceCategory', true);
@@ -46,6 +47,15 @@ class Funkqualitaet extends IPSModule
         $this->RegisterVariableInteger('CountBad', 'Empfang schlecht', '', 10);
         $this->RegisterVariableInteger('CountMedium', 'Empfang mäßig', '', 11);
         $this->RegisterVariableInteger('DutyCycleMax', 'Duty Cycle (höchster Wert)', '~Intensity.100', 12);
+        // Schalter fuer die Visu, gleichbedeutend mit den Eigenschaften im Konfigurationsformular
+        $this->RegisterVariableBoolean('ShowUnknown', 'Anzeige: Geräte ohne Empfangswert', '~Switch', 20);
+        $this->RegisterVariableBoolean('ShowNoObject', 'Anzeige: Geräte ohne Symcon-Objekt (ohne ID)', '~Switch', 21);
+        foreach (['ShowUnknown', 'ShowNoObject'] as $ident) {
+            $this->EnableAction($ident);
+            if ($this->GetValue($ident) !== $this->ReadPropertyBoolean($ident)) {
+                $this->SetValue($ident, $this->ReadPropertyBoolean($ident));
+            }
+        }
         $this->RegisterMessage(0, IPS_KERNELMESSAGE);
         if (IPS_GetKernelRunlevel() == KR_READY) {
             $this->Start();
@@ -65,6 +75,12 @@ class Funkqualitaet extends IPSModule
             $this->WriteState();
             return;
         }
+        if ($Ident == 'ShowUnknown' || $Ident == 'ShowNoObject') {
+            $this->SetValue($Ident, (bool) $Value);
+            IPS_SetProperty($this->InstanceID, $Ident, (bool) $Value);
+            IPS_ApplyChanges($this->InstanceID);
+            return;
+        }
         throw new Exception('Unbekannte Aktion: ' . $Ident);
     }
 
@@ -75,7 +91,8 @@ class Funkqualitaet extends IPSModule
                 ['type' => 'NumberSpinner', 'name' => 'Interval', 'caption' => 'Aktualisieren alle', 'suffix' => 'Minuten', 'minimum' => 5],
                 ['type' => 'NumberSpinner', 'name' => 'LimitMedium', 'caption' => 'Mäßig ab (schlechter als)', 'suffix' => 'dBm'],
                 ['type' => 'NumberSpinner', 'name' => 'LimitBad', 'caption' => 'Schlecht ab (schlechter als)', 'suffix' => 'dBm'],
-                ['type' => 'CheckBox', 'name' => 'ShowUnknown', 'caption' => 'Geräte ohne Empfangswert in der Liste zeigen'],
+                ['type' => 'CheckBox', 'name' => 'ShowUnknown', 'caption' => 'Geräte ohne Empfangswert („kein Wert“) in der Liste zeigen'],
+                ['type' => 'CheckBox', 'name' => 'ShowNoObject', 'caption' => 'Geräte ohne Symcon-Objekt (ohne ID, z. B. virtuelle Kanäle INT…, HMIP-RCV-50) zeigen'],
                 ['type' => 'CheckBox', 'name' => 'ForwardToLog', 'caption' => 'Dauerhaft schlechten Empfang als Hinweis ins Meldeprotokoll CCU schreiben'],
                 ['type' => 'NumberSpinner', 'name' => 'ForwardAfter', 'caption' => '… wenn so oft hintereinander schlecht', 'suffix' => 'Prüfungen', 'minimum' => 1],
                 [
@@ -109,13 +126,9 @@ class Funkqualitaet extends IPSModule
             $devices = $this->ReadSymconVariables();
         }
         $duty = $this->ReadDutyCycle($devices);
-        $bad = 0;
-        $medium = 0;
         foreach ($devices as $sn => &$d) {
             $d['quality'] = $this->Quality($d['dev'], $d['peer']);
             $d['badCount'] = $d['quality'] == 'bad' ? (($old['devices'][$sn]['badCount'] ?? 0) + 1) : 0;
-            $bad += $d['quality'] == 'bad' ? 1 : 0;
-            $medium += $d['quality'] == 'medium' ? 1 : 0;
             if ($d['badCount'] == max(1, $this->ReadPropertyInteger('ForwardAfter'))) {
                 $this->Forward($sn, $d);
             }
@@ -123,8 +136,6 @@ class Funkqualitaet extends IPSModule
         unset($d);
         $data = ['checked' => time(), 'devices' => $devices, 'duty' => $duty];
         $this->WriteAttributeString('Data', json_encode($data));
-        $this->SetValue('CountBad', $bad);
-        $this->SetValue('CountMedium', $medium);
         $max = 0;
         foreach ($duty as $x) {
             $max = max($max, (int) $x['value']);
@@ -142,7 +153,8 @@ class Funkqualitaet extends IPSModule
 
     private function WriteSummary(array $data): void
     {
-        $devices = $data['devices'] ?? [];
+        // Zaehler, Liste und Tagesbericht zaehlen dieselben (sichtbaren) Geraete
+        $devices = $this->Visible($data['devices'] ?? []);
         $duty = $data['duty'] ?? [];
         $bad = [];
         foreach ($devices as $sn => $d) {
@@ -157,7 +169,26 @@ class Funkqualitaet extends IPSModule
         foreach ($devices as $d) {
             $cnt[$d['quality']]++;
         }
+        $this->SetValue('CountBad', $cnt['bad']);
+        $this->SetValue('CountMedium', $cnt['medium']);
         Meldezentrale_WriteSummary($this->InstanceID, 'radio', ['bad' => $bad, 'duty' => $duty, 'dutyHigh' => $dutyHigh, 'counts' => $cnt]);
+    }
+
+    /** Geraete, die laut den Schaltern in Liste und Zaehlern erscheinen */
+    private function Visible(array $devices): array
+    {
+        $showUnknown = $this->ReadPropertyBoolean('ShowUnknown');
+        $showNoObject = $this->ReadPropertyBoolean('ShowNoObject');
+        $map = $this->DeviceMap();
+        return array_filter($devices, function ($d, $sn) use ($showUnknown, $showNoObject, $map) {
+            if (!$showUnknown && ($d['quality'] ?? 'unknown') == 'unknown') {
+                return false;
+            }
+            if (!$showNoObject && !isset($map[$sn])) {
+                return false;
+            }
+            return true;
+        }, ARRAY_FILTER_USE_BOTH);
     }
 
     /** Funkqualitaet als JSON (fuer Skripte und den Tagesbericht) */
@@ -362,6 +393,8 @@ class Funkqualitaet extends IPSModule
             $pct = max(5, min(100, (int) round(($v + 100) * 2)));
             return '<span style="white-space:nowrap">' . $v . ' dBm <span style="display:inline-block;width:50px;height:7px;border-radius:4px;background:rgba(128,128,128,.25);margin-left:4px;vertical-align:middle;overflow:hidden"><i style="display:block;height:100%;width:' . $pct . '%;background:' . $c . '"></i></span></span>';
         };
+        $all = $data['devices'] ?? [];
+        $data['devices'] = $this->Visible($all);
         $count = array_fill_keys(array_keys(self::QUALITY), 0);
         foreach ($data['devices'] as $d) {
             $count[$d['quality']]++;
@@ -380,6 +413,10 @@ class Funkqualitaet extends IPSModule
             $out .= '<div style="flex:1;padding:6px;border-radius:8px;text-align:center;background:' . $c . '22"><b style="display:block;font-size:1.4em;color:' . $c . '">' . $count[$q] . '</b>' . $l . '</div>';
         }
         $out .= '</div>';
+        $hidden = count($all) - count($data['devices']);
+        if ($hidden > 0) {
+            $out .= '<div style="opacity:.6;font-size:.85em;margin-bottom:4px">' . $hidden . ' Gerät' . ($hidden > 1 ? 'e' : '') . ' ohne Empfangswert oder ohne Symcon-Objekt ausgeblendet (Schalter „Anzeige: …“)</div>';
+        }
         $map = $this->DeviceMap();
         $rows = '';
         $devs = $data['devices'];
@@ -389,9 +426,6 @@ class Funkqualitaet extends IPSModule
             return [self::QUALITY[$devs[$a]['quality']][2], $wa] <=> [self::QUALITY[$devs[$b]['quality']][2], $wb];
         });
         foreach ($devs as $sn => $d) {
-            if ($d['quality'] == 'unknown' && !$this->ReadPropertyBoolean('ShowUnknown')) {
-                continue;
-            }
             [$l, $c, $rank] = self::QUALITY[$d['quality']];
             $worst = min(array_filter([$d['dev'], $d['peer'], 0], function ($x) {
                 return $x !== null;
@@ -408,7 +442,7 @@ class Funkqualitaet extends IPSModule
                 . '</tr>';
         }
         if ($rows == '') {
-            $rows = '<tr><td colspan="8" style="' . $css . ';opacity:.6">Keine Empfangswerte gefunden (ReGa Port 8181 erreichbar?)</td></tr>';
+            $rows = '<tr><td colspan="8" style="' . $css . ';opacity:.6">Keine Geräte ' . (count($all) > 0 ? 'zum Anzeigen (' . count($all) . ' ausgeblendet über „Anzeige: …“)' : 'mit Empfangswerten gefunden (ReGa Port 8181 erreichbar?)') . '</td></tr>';
         }
         $th = '<tr style="text-align:left;opacity:.7"><th>Qualität</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Empfang Gerät</th><th>Empfang CCU</th><th>Letzte Meldung</th></tr>';
         return $out . '<table class="mzsort" data-key="rssi' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $rows . '</table>' . Meldezentrale_SortScript();
