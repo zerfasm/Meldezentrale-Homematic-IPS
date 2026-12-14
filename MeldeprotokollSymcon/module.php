@@ -117,22 +117,90 @@ class MeldeprotokollSymcon extends MeldezentraleBase
         $this->SetStatus(102);
     }
 
+    /** Groesse, ab der ein Rueckstand nicht mehr einzeln verarbeitet, sondern uebersprungen wird */
+    private const MAX_BACKLOG = 4 * 1024 * 1024;
+
+    /**
+     * Auf den neuesten Stand setzen, ohne den ganzen Nachrichtenpuffer zu verarbeiten.
+     * Bevorzugt IPS_GetSnapshot() (liefert den aktuellen Zeitstempel wie fuer das WebFront),
+     * sonst den hoechsten Zeitstempel aus IPS_GetSnapshotChanges(0).
+     */
     private function InitialSnapshot(): void
     {
-        $snapshot = json_decode(IPS_GetSnapshotChanges(0), true);
-        if (is_array($snapshot) && count($snapshot) > 0) {
-            $this->SetBuffer('TimeStamp', (string) $snapshot[0]['TimeStamp']);
+        $this->RaiseMemoryLimit();
+        $ts = 0;
+        if (function_exists('IPS_GetSnapshot')) {
+            $snap = @IPS_GetSnapshot();
+            if (is_string($snap) && preg_match('/^\s*\{\s*"timestamp"\s*:\s*(\d+)/i', $snap, $m)) {
+                $ts = (int) $m[1];
+            } elseif (is_string($snap) && preg_match('/"timestamp"\s*:\s*(\d+)/i', substr($snap, 0, 4096), $m)) {
+                $ts = (int) $m[1];
+            }
+            unset($snap);
         }
+        if ($ts == 0) {
+            $raw = @IPS_GetSnapshotChanges(0);
+            $ts = is_string($raw) ? $this->NewestTimeStamp($raw) : 0;
+            unset($raw);
+        }
+        if ($ts > 0) {
+            $this->SetBuffer('TimeStamp', (string) $ts);
+        }
+        $this->SetBuffer('PollRunning', '');
+    }
+
+    /** Hoechster Zeitstempel in einer Antwort von IPS_GetSnapshotChanges, ohne sie komplett zu dekodieren */
+    private function NewestTimeStamp(string $raw): int
+    {
+        $max = 0;
+        $len = strlen($raw);
+        // Anfang und Ende reichen (Liste ist nach Zeitstempel sortiert), bei kleinen Antworten alles
+        $parts = $len <= 262144 ? [$raw] : [substr($raw, 0, 131072), substr($raw, -131072)];
+        foreach ($parts as $part) {
+            if (preg_match_all('/"TimeStamp"\s*:\s*(\d+)/', $part, $m)) {
+                $max = max($max, (int) max($m[1]));
+            }
+        }
+        return $max;
+    }
+
+    /** Puffer fuer den Abruf; das Standardlimit von Symcon (32 MB) reicht bei Rueckstand nicht */
+    private function RaiseMemoryLimit(): void
+    {
+        $cur = (string) ini_get('memory_limit');
+        if ($cur !== '-1' && $this->Bytes($cur) < 256 * 1024 * 1024) {
+            @ini_set('memory_limit', '256M');
+        }
+    }
+
+    private function Bytes(string $v): int
+    {
+        $n = (int) $v;
+        switch (strtoupper(substr(trim($v), -1))) {
+            case 'G':
+                return $n * 1073741824;
+            case 'M':
+                return $n * 1048576;
+            case 'K':
+                return $n * 1024;
+        }
+        return $n;
     }
 
     /** Vom Timer aufgerufen */
     public function Poll()
     {
         $ts = (int) $this->GetBuffer('TimeStamp');
-        if ($ts == 0) {
+        // Ist der letzte Lauf abgebrochen (z. B. Speicher), nicht erneut denselben Rueckstand holen, sondern neu aufsetzen
+        if ($ts == 0 || $this->GetBuffer('PollRunning') != '') {
+            if ($ts > 0) {
+                $this->Skipped('Der letzte Abruf ist abgebrochen');
+            }
             $this->InitialSnapshot();
             return;
         }
+        $this->SetBuffer('PollRunning', (string) time());
+        $this->RaiseMemoryLimit();
         $raw = @IPS_GetSnapshotChanges($ts);
         if ($raw === false || $raw == '') {
             // Puffer uebergelaufen (zu lange nicht abgefragt) -> neu aufsetzen
@@ -140,19 +208,38 @@ class MeldeprotokollSymcon extends MeldezentraleBase
             $this->InitialSnapshot();
             return;
         }
+        if (strlen($raw) > self::MAX_BACKLOG) {
+            // Rueckstand zu gross: nicht dekodieren (wuerde ein Vielfaches an Speicher brauchen), auf neuesten Stand springen
+            $newest = $this->NewestTimeStamp($raw);
+            $mb = round(strlen($raw) / 1048576, 1);
+            unset($raw);
+            if ($newest > $ts) {
+                $this->SetBuffer('TimeStamp', (string) $newest);
+                $this->SetBuffer('PollRunning', '');
+            } else {
+                $this->InitialSnapshot();
+            }
+            $this->Skipped('Rückstand von ' . str_replace('.', ',', (string) $mb) . ' MB');
+            return;
+        }
         $changes = json_decode($raw, true);
+        unset($raw);
         if (!is_array($changes)) {
             $this->InitialSnapshot();
             return;
         }
+        // Zeitstempel sofort weitersetzen, damit ein Fehler bei der Auswertung nicht zum Dauer-Rueckstand fuehrt
+        $last = $ts;
+        foreach ($changes as $c) {
+            $last = max($last, (int) ($c['TimeStamp'] ?? 0));
+        }
+        $this->SetBuffer('TimeStamp', (string) $last);
+        $this->SetBuffer('PollRunning', '');
 
         $includeMessage = $this->ReadPropertyBoolean('IncludeMessage');
         $watchStatus = $this->ReadPropertyBoolean('WatchInstanceStatus');
-        $last = $ts;
-
         foreach ($changes as $c) {
-            $last = max($last, (int) $c['TimeStamp']);
-            if ((int) $c['TimeStamp'] <= $ts) {
+            if ((int) ($c['TimeStamp'] ?? 0) <= $ts) {
                 continue;
             }
             $sender = (int) $c['SenderID'];
@@ -170,7 +257,18 @@ class MeldeprotokollSymcon extends MeldezentraleBase
                 $this->HandleInstanceStatus($sender, (int) $c['Data'][0]);
             }
         }
-        $this->SetBuffer('TimeStamp', (string) $last);
+        $this->SetBuffer('PollRunning', '');
+    }
+
+    /** Uebersprungene Logmeldungen einmal (hoechstens stuendlich) im Protokoll vermerken */
+    private function Skipped(string $why): void
+    {
+        $this->SendDebug('Poll', $why . ' – übersprungen', 0);
+        if (time() - (int) $this->GetBuffer('SkippedLogged') < 3600) {
+            return;
+        }
+        $this->SetBuffer('SkippedLogged', (string) time());
+        $this->AddEntry('WARNING', 'SYSTEM', 'Meldeprotokoll IP-Symcon', $why . ': Logmeldungen aus diesem Zeitraum wurden übersprungen, die Abfrage läuft ab jetzt normal weiter.', 'MZS:SKIPPED:' . time());
     }
 
     private function HandleLogMessage(int $senderID, string $sev, array $data): void
