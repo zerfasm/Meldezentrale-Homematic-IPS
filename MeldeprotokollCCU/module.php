@@ -81,6 +81,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $this->RegisterAttributeString('WatchedVariables', '[]');
         $this->RegisterAttributeBoolean('StrictCleanup', false);
         $this->RegisterTimer('Poll', 0, 'MZC_UpdateServiceMessages($_IPS[\'TARGET\']);');
+        $this->RegisterTimer('Verify', 0, 'MZC_VerifyServiceMessages($_IPS[\'TARGET\']);');
 
         // Firmware-Updates
         $this->RegisterPropertyBoolean('FirmwareCheck', true);
@@ -280,6 +281,13 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $this->RefreshFirmwareList();
     }
 
+    /** Einmalige Nachpruefung bei der CCU (nach LOWBAT aus dem Wartungskanal) */
+    public function VerifyServiceMessages()
+    {
+        $this->SetTimerInterval('Verify', 0);
+        $this->UpdateServiceMessages();
+    }
+
     /** Stand fuer den Tagesbericht neu ablegen: Meldungen und Firmware-Liste, ohne neue Abfrage */
     public function WriteState()
     {
@@ -357,6 +365,13 @@ class MeldeprotokollCCU extends MeldezentraleBase
         $serial = $this->Serial($address);
         $key = 'HM:' . $serial . ':' . $code;
         if ($this->IsActiveValue($code, $value)) {
+            // LOWBAT nicht allein auf die Variable hin melden: manche Geraete melden "schwach" nur kurz
+            // (z. B. Stellantrieb bei Kaelte). Gemeldet wird erst, wenn die CCU die Servicemeldung fuehrt.
+            if ($code == 'LOWBAT' && $this->ReadPropertyBoolean('UseServiceMessages')) {
+                $this->SendDebug('LOWBAT', $serial . ': Variable schwach, Prüfung bei der CCU in 30 s', 0);
+                $this->SetTimerInterval('Verify', 30 * 1000);
+                return;
+            }
             $this->RaiseCode($serial, $address, $code, $value, $vid);
         } else {
             $this->ClearActive($key, self::CODES[$code][3] ?? 'Störung behoben');

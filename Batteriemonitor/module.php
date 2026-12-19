@@ -54,6 +54,8 @@ class Batteriemonitor extends IPSModule
         $this->RegisterPropertyFloat('JumpThreshold', 0.3);
         $this->RegisterPropertyBoolean('EnableArchive', true);
         $this->RegisterPropertyBoolean('ShowListSummary', true);
+        // "schwach" nur, wenn die CCU eine LOWBAT-Servicemeldung fuehrt (wie im CCU-Protokoll)
+        $this->RegisterPropertyBoolean('LowbatFromCCU', true);
         $this->RegisterPropertyInteger('TrendDays', 30);
         $this->RegisterPropertyString('BatteryOverrides', '[]');
         $this->RegisterPropertyBoolean('UseServiceCategory', true);
@@ -67,6 +69,7 @@ class Batteriemonitor extends IPSModule
         $this->RegisterAttributeInteger('StatsVariableID', 0);
 
         $this->RegisterTimer('Refresh', 0, 'MZB_Refresh($_IPS[\'TARGET\']);');
+        $this->RegisterTimer('CcuCheck', 0, 'MZB_CheckServiceMessages($_IPS[\'TARGET\']);');
     }
 
     public function ApplyChanges()
@@ -171,6 +174,7 @@ class Batteriemonitor extends IPSModule
                 ['type' => 'Label', 'caption' => 'Überwacht die Batterien aller Homematic-Geräte (BidCos und HmIP).'],
                 ['type' => 'NumberSpinner', 'name' => 'JumpThreshold', 'caption' => 'Wechsel erkennen bei Spannungsanstieg ab', 'suffix' => 'V', 'digits' => 2],
                 ['type' => 'NumberSpinner', 'name' => 'TrendDays', 'caption' => 'Zeitraum für den Spannungstrend', 'suffix' => 'Tage', 'minimum' => 7],
+                ['type' => 'CheckBox', 'name' => 'LowbatFromCCU', 'caption' => '"Batterie schwach" nur bei LOWBAT-Servicemeldung der CCU (empfohlen, gleich wie CCU und CCU-Protokoll). Niedrige Spannung allein = "beobachten".'],
                 ['type' => 'CheckBox', 'name' => 'ShowListSummary', 'caption' => 'Übersicht (schwach / beobachten / OK / Geräte gesamt) über der Batterieliste anzeigen'],
                 ['type' => 'CheckBox', 'name' => 'EnableArchive', 'caption' => 'Archivierung der Spannungs-Variablen automatisch einschalten (nötig für Trend und Prognose)'],
                 $detected,
@@ -276,6 +280,19 @@ class Batteriemonitor extends IPSModule
         $this->Render();
     }
 
+    /** LOWBAT-Servicemeldungen der CCU abfragen (Timer, 1x pro Minute); bei Aenderung Liste neu berechnen */
+    public function CheckServiceMessages()
+    {
+        $before = $this->GetBuffer('CcuLowbat');
+        $this->CcuLowbat(true);
+        $after = $this->GetBuffer('CcuLowbat');
+        $old = json_decode($before, true) ?: [];
+        $new = json_decode($after, true) ?: [];
+        if (!array_key_exists('set', $old) || ($old['set'] ?? null) !== ($new['set'] ?? null)) {
+            $this->Render();
+        }
+    }
+
     /** Batteriewechsel von Hand eintragen (Seriennummer) */
     public function BatteryChanged(string $Serial)
     {
@@ -350,6 +367,7 @@ class Batteriemonitor extends IPSModule
         $this->RegisterWebHook();
         $this->Rescan();
         $this->SetTimerInterval('Refresh', 15 * 60 * 1000);
+        $this->SetTimerInterval('CcuCheck', $this->ReadPropertyBoolean('LowbatFromCCU') ? 60 * 1000 : 0);
         $this->SetStatus(102);
     }
 
@@ -720,11 +738,18 @@ class Batteriemonitor extends IPSModule
     {
         $store = $this->LoadStore();
         $rows = [];
+        $ccu = $this->ReadPropertyBoolean('LowbatFromCCU') ? $this->CcuLowbat() : null;
         foreach ($this->Devices() as $serial => $d) {
             if (isset($store['excluded'][$serial])) {
                 continue;
             }
-            $low = $d['lowbatVar'] > 0 && IPS_VariableExists($d['lowbatVar']) && (bool) GetValue($d['lowbatVar']);
+            $varLow = $d['lowbatVar'] > 0 && IPS_VariableExists($d['lowbatVar']) && (bool) GetValue($d['lowbatVar']);
+            // Massgeblich ist die Servicemeldung der CCU; die Symcon-Variable kann veraltet sein
+            // oder nur kurz auf "schwach" stehen. Ist die CCU nicht lesbar, gilt die Variable.
+            $low = $ccu !== null ? isset($ccu[$serial]) : $varLow;
+            if ($varLow != $low) {
+                $this->SendDebug('LOWBAT', $serial . ' ' . $d['label'] . ': Symcon-Variable ' . ($varLow ? 'schwach' : 'OK') . ', CCU ' . ($low ? 'schwach' : 'keine Servicemeldung'), 0);
+            }
             $v = ($d['voltageVar'] > 0 && IPS_VariableExists($d['voltageVar'])) ? (float) GetValue($d['voltageVar']) : null;
             if ($v !== null && $v <= 0) {
                 $v = null;
@@ -734,7 +759,7 @@ class Batteriemonitor extends IPSModule
             $pct = $v !== null ? max(0, min(1, ($v / $cells - self::CELL_EMPTY) / (self::CELL_FULL - self::CELL_EMPTY))) : null;
 
             $state = 'ok';
-            if ($low || ($pct !== null && $pct < 0.15)) {
+            if ($low || ($ccu === null && $pct !== null && $pct < 0.15)) {
                 $state = 'low';
             } elseif ($pct !== null && $pct < 0.4) {
                 $state = 'watch';
@@ -781,6 +806,48 @@ class Batteriemonitor extends IPSModule
             return [$order[$a['state']], $a['pct'] ?? 1] <=> [$order[$b['state']], $b['pct'] ?? 1];
         });
         return $rows;
+    }
+
+    /**
+     * Seriennummern mit LOWBAT-Servicemeldung der CCU (Schluessel = Seriennummer).
+     * null = CCU nicht lesbar (kein Socket oder Abfrage fehlgeschlagen). Zwischengespeichert fuer 50 s.
+     */
+    private function CcuLowbat(bool $fresh = false): ?array
+    {
+        $cache = json_decode($this->GetBuffer('CcuLowbat'), true);
+        if (!$fresh && is_array($cache) && array_key_exists('set', $cache) && time() - (int) ($cache['ts'] ?? 0) < 50) {
+            return $cache['set'];
+        }
+        $set = [];
+        $sockets = array_values(array_filter(IPS_GetInstanceListByModuleID(self::HM_SOCKET), function ($sid) {
+            return IPS_GetInstance($sid)['InstanceStatus'] == 102;
+        }));
+        if (count($sockets) == 0) {
+            $set = null;
+        }
+        foreach ($sockets as $sid) {
+            $msgs = @HM_ReadServiceMessages($sid);
+            if (!is_array($msgs)) {
+                $this->SendDebug('LOWBAT', 'Servicemeldungen von Socket ' . $sid . ' nicht lesbar, LOWBAT-Variablen werden verwendet', 0);
+                $set = null;
+                break;
+            }
+            foreach ($msgs as $m) {
+                $code = strtoupper(trim((string) ($m['Message'] ?? '')));
+                $val = $m['Value'] ?? true;
+                $active = is_bool($val) ? $val : (is_numeric($val) ? (float) $val != 0 : ($val !== '' && $val !== null && strtolower((string) $val) !== 'false'));
+                if (($code == 'LOWBAT' || $code == 'LOW_BAT') && $active) {
+                    $address = (string) ($m['Address'] ?? '');
+                    $p = strpos($address, ':');
+                    $set[$p === false ? $address : substr($address, 0, $p)] = true;
+                }
+            }
+        }
+        if (is_array($set)) {
+            ksort($set);
+        }
+        $this->SetBuffer('CcuLowbat', json_encode(['ts' => time(), 'set' => $set]));
+        return $set;
     }
 
     /** Anzahl Zellen: aus "2× AA", sonst aus der hoechsten bekannten Spannung geschaetzt */
