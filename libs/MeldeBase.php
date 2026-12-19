@@ -35,6 +35,9 @@ abstract class MeldezentraleBase extends IPSModule
         'OTHER'       => 'Sonstiges'
     ];
 
+    // Themen, die standardmaessig gepusht werden (System, Skript, Sonstiges sind meist Logmeldungen)
+    private const PUSH_DEFAULT_TOPICS = ['BATTERY', 'REACH', 'SECURITY', 'MAINTENANCE'];
+
     // Wie viele Eintraege an die Kachel geschickt werden
     private const VISU_MAX_ENTRIES = 300;
 
@@ -87,15 +90,31 @@ abstract class MeldezentraleBase extends IPSModule
         }
         $this->RegisterPropertyString('Exclusions', '[]');
 
-        // Push-Benachrichtigungen
+        // Push-Benachrichtigungen (ab 1.17 neue Namen, damit die sparsamen Standardwerte greifen)
         $this->RegisterPropertyInteger('PushVisuID', 0);
         $this->RegisterPropertyInteger('PushTargetID', 0);
+        $this->RegisterPropertyBoolean('PushEnabled', true);
         foreach (array_keys(self::SEVERITIES) as $sev) {
-            $this->RegisterPropertyBoolean('PushSev_' . $sev, $sev == 'ERROR');
+            $this->RegisterPropertyBoolean('PushOnSev_' . $sev, $sev == 'ERROR');
         }
         foreach (array_keys(self::TOPICS) as $topic) {
-            $this->RegisterPropertyBoolean('PushTopic_' . $topic, $topic == 'BATTERY');
+            $this->RegisterPropertyBoolean('PushOnTopic_' . $topic, in_array($topic, self::PUSH_DEFAULT_TOPICS));
         }
+        $this->RegisterPropertyBoolean('PushEvents', false);
+        $this->RegisterPropertyInteger('PushRepeatMinutes', 60);
+        $this->RegisterPropertyInteger('PushMode', 1);
+        $this->RegisterPropertyInteger('PushBundleMinutes', 10);
+        $this->RegisterPropertyInteger('PushMaxPerDay', 20);
+        $this->RegisterPropertyBoolean('PushQuiet', true);
+        $this->RegisterPropertyInteger('PushQuietFrom', 22);
+        $this->RegisterPropertyInteger('PushQuietTo', 7);
+        $this->RegisterPropertyBoolean('PushUrgentSecurity', true);
+        $this->RegisterPropertyString('PushExclusions', '[]');
+        $this->RegisterAttributeString('PushQueue', '[]');
+        $this->RegisterAttributeString('PushSeen', '{}');
+        $this->RegisterAttributeString('PushStats', '{}');
+        $this->RegisterAttributeInteger('PushDue', 0);
+        $this->RegisterTimer('PushFlush', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], "PushFlush", 0);');
 
         // Kachel
         $this->SetVisualizationType(1);
@@ -136,6 +155,7 @@ abstract class MeldezentraleBase extends IPSModule
         $this->SetupVisuSettings();
         $this->SetupStructure();
         $this->RegisterWebHook();
+        $this->PushAfterApply();
 
         $this->WithStore(function (array &$store) {
             $this->Prune($store);
@@ -233,11 +253,21 @@ abstract class MeldezentraleBase extends IPSModule
             case 'WriteState':
                 $this->WriteState();
                 break;
+            case 'PushFlush':
+                $this->PushFlush();
+                break;
+            case 'PushTest':
+                $this->PushTest();
+                break;
+            case 'PushQueueClear':
+                $this->WriteAttributeString('PushQueue', '[]');
+                $this->SetTimerInterval('PushFlush', 0);
+                break;
             default:
                 // Schalter "Loggen: ..." -> Eigenschaft der Instanz setzen (gleicher Wert wie im Konfigurationsformular)
                 // Achtung: Pruefen, ob die Eigenschaft existiert, nicht ob ihr Wert true ist
                 $config = json_decode(IPS_GetConfiguration($this->InstanceID), true);
-                if (preg_match('/^(LogSev|LogTopic)_[A-Z]+$/', $Ident) && is_array($config) && array_key_exists($Ident, $config)) {
+                if (preg_match('/^((LogSev|LogTopic)_[A-Z]+|PushEnabled|PushQuiet)$/', $Ident) && is_array($config) && array_key_exists($Ident, $config)) {
                     $this->SetValue($Ident, (bool) $Value);
                     IPS_SetProperty($this->InstanceID, $Ident, (bool) $Value);
                     IPS_ApplyChanges($this->InstanceID);
@@ -273,7 +303,12 @@ abstract class MeldezentraleBase extends IPSModule
         if (!isset(self::TOPICS[$Topic])) {
             $Topic = 'OTHER';
         }
-        return $this->AddEntry($Severity, $Topic, $Source, $Text);
+        $this->pushExplicit = true;
+        try {
+            return $this->AddEntry($Severity, $Topic, $Source, $Text);
+        } finally {
+            $this->pushExplicit = false;
+        }
     }
 
     /** Zustand setzen (bleibt aktiv bis ClearState). Key frei waehlbar. */
@@ -825,6 +860,17 @@ abstract class MeldezentraleBase extends IPSModule
         $this->EnableAction('ShowTopic');
         $this->RegisterVariableBoolean('ShowActiveOnly', 'Anzeige: Nur aktive Störungen', '~Switch', 32);
         $this->EnableAction('ShowActiveOnly');
+        // Push (gespiegelt aus der Instanz-Konfiguration)
+        $this->RegisterVariableBoolean('PushEnabled', 'Push-Benachrichtigungen', '~Switch', 35);
+        $this->EnableAction('PushEnabled');
+        $this->SetValue('PushEnabled', $this->ReadPropertyBoolean('PushEnabled'));
+        $this->RegisterVariableBoolean('PushQuiet', 'Push: Ruhezeit ' . $this->QuietLabel(), '~Switch', 36);
+        $this->EnableAction('PushQuiet');
+        $this->SetValue('PushQuiet', $this->ReadPropertyBoolean('PushQuiet'));
+        $qid = @$this->GetIDForIdent('PushQuiet');
+        if ($qid && IPS_GetName($qid) != 'Push: Ruhezeit ' . $this->QuietLabel()) {
+            IPS_SetName($qid, 'Push: Ruhezeit ' . $this->QuietLabel());
+        }
         // Loggen (gespiegelt aus der Instanz-Konfiguration)
         $pos = 40;
         foreach (self::SEVERITIES as $code => $label) {
@@ -1059,27 +1105,418 @@ abstract class MeldezentraleBase extends IPSModule
         ];
     }
 
+    // ---------------------------------------------------------------------
+    // Push: Auswahl, Wiederholsperre, Sammeln, Ruhezeit, Tageslimit
+    // ---------------------------------------------------------------------
+
+    /** Wird fuer jeden neuen sichtbaren Protokolleintrag aufgerufen */
     private function AfterNewEntry(array $entry): void
     {
         $this->SendDebug('Meldung', $entry['sev'] . '/' . $entry['topic'] . ' ' . $entry['source'] . ': ' . $entry['text'], 0);
-        if ($entry['sev'] == 'SUCCESS' && !@$this->ReadPropertyBoolean('PushSev_SUCCESS')) {
-            return;
+        $why = $this->PushBlockReason($entry);
+        if ($why == '') {
+            $send = $this->WithPushLock(function () use ($entry) {
+                // unter Sperre noch einmal pruefen (zwei Meldungen gleichzeitig)
+                if ($this->IsPushRepeat($entry)) {
+                    $this->PushCount('skipped', 1);
+                    return 'Wiederholung';
+                }
+                $this->PushRemember($entry);
+                if ($this->IsUrgent($entry) || ($this->ReadPropertyInteger('PushMode') == 0 && !$this->InQuietTime())) {
+                    return 'now';
+                }
+                $queue = $this->PushQueue();
+                $queue[] = [
+                    'id' => $entry['id'], 'ts' => $entry['ts'], 'sev' => $entry['sev'], 'topic' => $entry['topic'],
+                    'source' => $entry['source'], 'text' => $entry['text'], 'key' => (string) $entry['key'], 'state' => $entry['state']
+                ];
+                $this->WriteAttributeString('PushQueue', json_encode($queue));
+                return 'queued';
+            });
+            if ($send == 'now') {
+                $this->PushDeliver([$entry], $this->IsUrgent($entry));
+                return;
+            }
+            if ($send == 'queued') {
+                $this->PushSchedule(false);
+                $this->SendDebug('Push', 'gesammelt: ' . $entry['source'] . ': ' . $entry['text'], 0);
+                return;
+            }
+            $why = $send;
+        } elseif ($why == 'Wiederholung') {
+            $this->WithPushLock(function () {
+                $this->PushCount('skipped', 1);
+                return '';
+            });
         }
+        $this->SendDebug('Push', 'nicht gesendet (' . $why . '): ' . $entry['source'] . ': ' . $entry['text'], 0);
+    }
+
+    /** Leer = pushen, sonst der Grund, warum nicht */
+    private function PushBlockReason(array $entry): string
+    {
         $visu = $this->ReadPropertyInteger('PushVisuID');
         if ($visu <= 0 || !IPS_InstanceExists($visu)) {
+            return 'keine Visualisierung gewählt';
+        }
+        if (!$this->ReadPropertyBoolean('PushEnabled')) {
+            return 'Push ausgeschaltet';
+        }
+        if (!@$this->ReadPropertyBoolean('PushOnSev_' . $entry['sev'])) {
+            return 'Schweregrad nicht gewählt';
+        }
+        if (!@$this->ReadPropertyBoolean('PushOnTopic_' . $entry['topic'])) {
+            return 'Thema nicht gewählt';
+        }
+        if ($entry['state'] == 'event' && !$this->pushExplicit && !$this->ReadPropertyBoolean('PushEvents')) {
+            return 'einzelne Logmeldung';
+        }
+        $rules = json_decode($this->ReadPropertyString('PushExclusions'), true);
+        foreach (is_array($rules) ? $rules : [] as $rule) {
+            $pattern = trim((string) ($rule['Pattern'] ?? ''));
+            if ($pattern == '') {
+                continue;
+            }
+            $field = $rule['Field'] ?? 'Any';
+            $haystack = $field == 'Source' ? $entry['source'] : ($field == 'Text' ? $entry['text'] : $entry['source'] . ' ' . $entry['text']);
+            if ($this->MatchPattern($pattern, $haystack)) {
+                return 'Push-Ausnahme';
+            }
+        }
+        if ($this->IsPushRepeat($entry)) {
+            return 'Wiederholung';
+        }
+        return '';
+    }
+
+    /** true waehrend AddMessage (eigene Meldung aus Skript oder anderer Instanz): zaehlt nicht als Logmeldung */
+    private $pushExplicit = false;
+
+    private function PushRepeatKey(array $entry): string
+    {
+        $k = (string) ($entry['key'] ?? '');
+        if ($k == '' || ($entry['state'] ?? '') == 'event') {
+            $k = $entry['source'] . '|' . $entry['text'];
+        }
+        return md5(($entry['sev'] == 'SUCCESS' ? 'OK|' : '') . $k);
+    }
+
+    private function IsPushRepeat(array $entry): bool
+    {
+        $min = $this->ReadPropertyInteger('PushRepeatMinutes');
+        if ($min <= 0) {
+            return false;
+        }
+        $seen = json_decode($this->ReadAttributeString('PushSeen'), true) ?: [];
+        $k = $this->PushRepeatKey($entry);
+        return isset($seen[$k]) && ($this->PushNow() - (int) $seen[$k]) < $min * 60;
+    }
+
+    private function PushRemember(array $entry): void
+    {
+        $now = $this->PushNow();
+        $keep = max(60, $this->ReadPropertyInteger('PushRepeatMinutes')) * 60;
+        $seen = json_decode($this->ReadAttributeString('PushSeen'), true) ?: [];
+        $seen = array_filter($seen, function ($t) use ($now, $keep) {
+            return ($now - (int) $t) < $keep;
+        });
+        $seen[$this->PushRepeatKey($entry)] = $now;
+        if (count($seen) > 1000) {
+            asort($seen);
+            $seen = array_slice($seen, -1000, null, true);
+        }
+        $this->WriteAttributeString('PushSeen', json_encode($seen));
+    }
+
+    private function IsUrgent(array $entry): bool
+    {
+        return $this->ReadPropertyBoolean('PushUrgentSecurity') && $entry['sev'] == 'ERROR' && $entry['topic'] == 'SECURITY';
+    }
+
+    protected function PushNow(): int
+    {
+        return time();
+    }
+
+    private function InQuietTime(): bool
+    {
+        if (!$this->ReadPropertyBoolean('PushQuiet')) {
+            return false;
+        }
+        $from = $this->ReadPropertyInteger('PushQuietFrom');
+        $to = $this->ReadPropertyInteger('PushQuietTo');
+        if ($from == $to) {
+            return false;
+        }
+        $h = (int) date('G', $this->PushNow());
+        return $from < $to ? ($h >= $from && $h < $to) : ($h >= $from || $h < $to);
+    }
+
+    /** Ende der laufenden Ruhezeit */
+    private function QuietEnd(): int
+    {
+        $now = $this->PushNow();
+        $end = mktime($this->ReadPropertyInteger('PushQuietTo'), 0, 0, (int) date('n', $now), (int) date('j', $now), (int) date('Y', $now));
+        if ($end <= $now) {
+            $end = strtotime('+1 day', $end);
+        }
+        return $end;
+    }
+
+    private function QuietLabel(): string
+    {
+        return sprintf('%02d–%02d Uhr', $this->ReadPropertyInteger('PushQuietFrom'), $this->ReadPropertyInteger('PushQuietTo'));
+    }
+
+    private function PushQueue(): array
+    {
+        $q = json_decode($this->ReadAttributeString('PushQueue'), true);
+        return is_array($q) ? $q : [];
+    }
+
+    /** Timer fuer den naechsten Sammel-Push stellen. $force: neu berechnen, auch wenn schon einer laeuft */
+    private function PushSchedule(bool $force): void
+    {
+        $now = $this->PushNow();
+        $due = $this->ReadAttributeInteger('PushDue');
+        if (!$force && $due > $now) {
             return;
         }
-        if (!@$this->ReadPropertyBoolean('PushSev_' . $entry['sev']) && !@$this->ReadPropertyBoolean('PushTopic_' . $entry['topic'])) {
+        if ($this->InQuietTime()) {
+            $due = $this->QuietEnd();
+        } elseif ($this->ReadPropertyInteger('PushMode') == 0) {
+            $due = $now + 5;
+        } else {
+            $due = $now + max(1, $this->ReadPropertyInteger('PushBundleMinutes')) * 60;
+        }
+        $this->WriteAttributeInteger('PushDue', $due);
+        $this->SetTimerInterval('PushFlush', max(1, $due - $now) * 1000);
+    }
+
+    /** Vom Timer: gesammelte Meldungen als eine Nachricht senden */
+    public function PushFlush()
+    {
+        $this->SetTimerInterval('PushFlush', 0);
+        $this->WriteAttributeInteger('PushDue', 0);
+        $visu = $this->ReadPropertyInteger('PushVisuID');
+        if (!$this->ReadPropertyBoolean('PushEnabled') || $visu <= 0 || !IPS_InstanceExists($visu)) {
+            $this->WriteAttributeString('PushQueue', '[]');
             return;
         }
-        $title = self::SEVERITIES[$entry['sev']] . ' · ' . self::TOPICS[$entry['topic']];
-        $body = $entry['source'] . ': ' . $entry['text'];
+        if ($this->InQuietTime()) {
+            if ($this->PushQueue()) {
+                $this->PushSchedule(true);
+            }
+            return;
+        }
+        $queue = $this->WithPushLock(function () {
+            $q = $this->PushQueue();
+            $this->WriteAttributeString('PushQueue', '[]');
+            return $q;
+        });
+        $items = $this->PushStillCurrent($queue);
+        if ($items) {
+            $this->PushDeliver($items);
+        }
+    }
+
+    /** Stoerungen, die bis zum Senden schon wieder behoben (oder geloescht) sind, fallen weg, ihre Behoben-Meldung auch */
+    private function PushStillCurrent(array $queue): array
+    {
+        $store = $this->LoadStore();
+        $gone = [];
+        foreach ($queue as $q) {
+            if ($q['state'] == 'active' && $q['key'] != '' && !isset($store['active'][$q['key']])) {
+                $gone[$q['key']] = true;
+            }
+        }
+        $out = [];
+        foreach ($queue as $q) {
+            if ($q['key'] != '' && isset($gone[$q['key']]) && ($q['state'] == 'active' || $q['sev'] == 'SUCCESS')) {
+                $this->SendDebug('Push', 'inzwischen behoben, nicht gesendet: ' . $q['source'] . ': ' . $q['text'], 0);
+                continue;
+            }
+            $out[] = $q;
+        }
+        return $out;
+    }
+
+    /** Eine Nachricht fuer eine oder mehrere Meldungen (mit Tageslimit) */
+    private function PushDeliver(array $items, bool $urgent = false): void
+    {
+        $n = count($items);
+        $stats = $this->PushStatsToday();
+        $max = $this->ReadPropertyInteger('PushMaxPerDay');
+        if (!$urgent && $max > 0 && $stats['sent'] >= $max) {
+            $note = empty($stats['limitNote']);
+            $this->WithPushLock(function () use ($n) {
+                $this->PushCount('skipped', $n);
+                $this->PushCount('limitNote', 1);
+                return '';
+            });
+            if ($note) {
+                $this->PushSend($this->ListTitle() . ': Push-Limit erreicht', 'Heute schon ' . $max . ' Push-Nachrichten. Weitere Meldungen stehen bis morgen nur in der Meldungsliste.', false);
+            }
+            $this->SendDebug('Push', 'Tageslimit erreicht, ' . $n . ' Meldung(en) nicht gesendet', 0);
+            return;
+        }
+        $warn = false;
+        foreach ($items as $i) {
+            $warn = $warn || $i['sev'] == 'ERROR';
+        }
+        if ($n == 1) {
+            $e = $items[0];
+            $title = self::SEVERITIES[$e['sev']] . ' · ' . self::TOPICS[$e['topic']];
+            $body = $e['source'] . ': ' . $e['text'];
+        } else {
+            $title = $this->ListTitle() . ': ' . $n . ' neue Meldungen';
+            $lines = [];
+            foreach ($items as $e) {
+                $lines[] = self::SEVERITIES[$e['sev']] . ' · ' . $e['source'] . ': ' . $e['text'];
+            }
+            $body = implode("\n", $lines);
+        }
+        if ($this->PushSend($title, $body, $warn)) {
+            $this->WithPushLock(function () use ($n) {
+                $this->PushCount('sent', 1);
+                $this->PushCount('items', $n);
+                return '';
+            });
+        }
+    }
+
+    private function PushSend(string $title, string $body, bool $warn): bool
+    {
+        $visu = $this->ReadPropertyInteger('PushVisuID');
+        if ($visu <= 0 || !IPS_InstanceExists($visu)) {
+            return false;
+        }
         $target = $this->ReadPropertyInteger('PushTargetID');
+        $this->SendDebug('Push', 'gesendet: ' . $title . ' | ' . str_replace("\n", ' | ', $body), 0);
         if (function_exists('VISU_PostNotification')) {
-            @VISU_PostNotification($visu, $title, $body, $entry['sev'] == 'ERROR' ? 'Warning' : 'Info', $target > 0 ? $target : $this->InstanceID);
-        } elseif (function_exists('WFC_PushNotification')) {
-            @WFC_PushNotification($visu, $title, mb_substr($body, 0, 256), '', $target > 0 ? $target : 0);
+            @VISU_PostNotification($visu, $title, $body, $warn ? 'Warning' : 'Info', $target > 0 ? $target : $this->InstanceID);
+            return true;
         }
+        if (function_exists('WFC_PushNotification')) {
+            @WFC_PushNotification($visu, mb_substr($title, 0, 32), mb_substr($body, 0, 256), '', $target > 0 ? $target : 0);
+            return true;
+        }
+        return false;
+    }
+
+    /** Test-Push (ohne Filter, Ruhezeit und Limit) */
+    private function PushTest(): void
+    {
+        $visu = $this->ReadPropertyInteger('PushVisuID');
+        if ($visu <= 0 || !IPS_InstanceExists($visu)) {
+            throw new Exception('Keine Visualisierung für Push ausgewählt.');
+        }
+        $this->PushSend('Meldezentrale · Test', $this->ListTitle() . ': Push-Benachrichtigungen kommen an.', false);
+    }
+
+    private function PushStatsToday(): array
+    {
+        $day = date('Y-m-d', $this->PushNow());
+        $s = json_decode($this->ReadAttributeString('PushStats'), true);
+        if (!is_array($s) || ($s['day'] ?? '') != $day) {
+            $s = ['day' => $day, 'sent' => 0, 'items' => 0, 'skipped' => 0, 'limitNote' => 0];
+        }
+        return $s;
+    }
+
+    /** Nur innerhalb WithPushLock aufrufen */
+    private function PushCount(string $field, int $n): void
+    {
+        $s = $this->PushStatsToday();
+        $s[$field] = (int) ($s[$field] ?? 0) + $n;
+        $this->WriteAttributeString('PushStats', json_encode($s));
+    }
+
+    private function WithPushLock(callable $fn)
+    {
+        $sem = 'MeldezentralePush' . $this->InstanceID;
+        $locked = IPS_SemaphoreEnter($sem, 5000);
+        try {
+            return $fn();
+        } finally {
+            if ($locked) {
+                IPS_SemaphoreLeave($sem);
+            }
+        }
+    }
+
+    /** Nach Uebernehmen/Start: wartende Meldungen verwerfen (Push aus) oder Timer neu stellen */
+    private function PushAfterApply(): void
+    {
+        $visu = $this->ReadPropertyInteger('PushVisuID');
+        if (!$this->ReadPropertyBoolean('PushEnabled') || $visu <= 0) {
+            $this->WriteAttributeString('PushQueue', '[]');
+            $this->WriteAttributeInteger('PushDue', 0);
+            $this->SetTimerInterval('PushFlush', 0);
+            return;
+        }
+        if (!$this->PushQueue()) {
+            $this->WriteAttributeInteger('PushDue', 0);
+            $this->SetTimerInterval('PushFlush', 0);
+            return;
+        }
+        // nach einem Neustart laeuft kein Timer mehr; Ruhezeit oder Sammelzeit evtl. geaendert
+        $now = $this->PushNow();
+        $due = $this->InQuietTime() ? $this->QuietEnd() : $now + 60;
+        $old = $this->ReadAttributeInteger('PushDue');
+        if (!$this->InQuietTime() && $old > $now && $old < $due) {
+            $due = $old;
+        }
+        $this->WriteAttributeInteger('PushDue', $due);
+        $this->SetTimerInterval('PushFlush', max(1, $due - $now) * 1000);
+    }
+
+    private function PushFormItems(array $pushSev, array $pushTopic): array
+    {
+        $s = $this->PushStatsToday();
+        $waiting = count($this->PushQueue());
+        $due = $this->ReadAttributeInteger('PushDue');
+        $columns = [
+            [
+                'caption' => 'Feld', 'name' => 'Field', 'width' => '200px', 'add' => 'Source',
+                'edit'    => ['type' => 'Select', 'options' => [
+                    ['caption' => 'Quelle / Gerät', 'value' => 'Source'],
+                    ['caption' => 'Meldungstext', 'value' => 'Text'],
+                    ['caption' => 'Beides', 'value' => 'Any']
+                ]]
+            ],
+            ['caption' => 'Muster', 'name' => 'Pattern', 'width' => 'auto', 'add' => '', 'edit' => ['type' => 'ValidationTextBox']],
+            ['caption' => 'Notiz', 'name' => 'Note', 'width' => '250px', 'add' => '', 'edit' => ['type' => 'ValidationTextBox']]
+        ];
+        return [
+            ['type' => 'SelectInstance', 'name' => 'PushVisuID', 'caption' => 'Visualisierung (Kachel-Visu oder WebFront, leer = kein Push)'],
+            ['type' => 'SelectObject', 'name' => 'PushTargetID', 'caption' => 'Ziel beim Antippen (optional)'],
+            ['type' => 'CheckBox', 'name' => 'PushEnabled', 'caption' => 'Push-Benachrichtigungen senden (Hauptschalter, auch als Schalter in der Visu)'],
+            ['type' => 'Label', 'caption' => 'Push kommt nur, wenn Schweregrad UND Thema angehakt sind.'],
+            ['type' => 'Label', 'caption' => 'Schweregrade:'],
+            ['type' => 'RowLayout', 'items' => $pushSev],
+            ['type' => 'Label', 'caption' => 'Themen:'],
+            ['type' => 'RowLayout', 'items' => $pushTopic],
+            ['type' => 'CheckBox', 'name' => 'PushEvents', 'caption' => 'Auch einzelne Logmeldungen pushen (Symcon-Meldungsfenster, CCU-Systemprotokoll). Aus = nur neue Störungen und, falls "Behoben" angehakt, deren Ende'],
+            ['type' => 'NumberSpinner', 'name' => 'PushRepeatMinutes', 'caption' => 'Gleiche Meldung höchstens einmal in', 'suffix' => 'Minuten (0 = jedes Mal)', 'minimum' => 0],
+            ['type' => 'Select', 'name' => 'PushMode', 'caption' => 'Versand', 'options' => [
+                ['caption' => 'Sammeln: eine Nachricht für alle Meldungen im Sammelzeitraum', 'value' => 1],
+                ['caption' => 'Jede Meldung sofort einzeln', 'value' => 0]
+            ]],
+            ['type' => 'NumberSpinner', 'name' => 'PushBundleMinutes', 'caption' => 'Sammelzeitraum', 'suffix' => 'Minuten', 'minimum' => 1],
+            ['type' => 'NumberSpinner', 'name' => 'PushMaxPerDay', 'caption' => 'Höchstens', 'suffix' => 'Push-Nachrichten pro Tag (0 = unbegrenzt)', 'minimum' => 0],
+            ['type' => 'RowLayout', 'items' => [
+                ['type' => 'CheckBox', 'name' => 'PushQuiet', 'caption' => 'Ruhezeit'],
+                ['type' => 'NumberSpinner', 'name' => 'PushQuietFrom', 'caption' => 'von', 'suffix' => 'Uhr', 'minimum' => 0, 'maximum' => 23],
+                ['type' => 'NumberSpinner', 'name' => 'PushQuietTo', 'caption' => 'bis', 'suffix' => 'Uhr', 'minimum' => 0, 'maximum' => 23]
+            ]],
+            ['type' => 'Label', 'caption' => 'In der Ruhezeit wird gesammelt und am Ende als eine Nachricht geschickt. Was bis dahin behoben ist, fällt weg.'],
+            ['type' => 'CheckBox', 'name' => 'PushUrgentSecurity', 'caption' => 'Fehler zum Thema Sicherheit (Sabotage) immer sofort, auch in der Ruhezeit'],
+            ['type' => 'List', 'name' => 'PushExclusions', 'caption' => 'Push-Ausnahmen: passende Meldungen werden geloggt, aber nicht gepusht (Text mit * oder /Regex/)', 'rowCount' => 4, 'add' => true, 'delete' => true, 'columns' => $columns],
+            ['type' => 'Label', 'caption' => 'Heute: ' . $s['sent'] . ' Push-Nachrichten mit ' . $s['items'] . ' Meldungen, ' . $s['skipped'] . ' unterdrückt (Wiederholung oder Tageslimit)'
+                . ($waiting ? ', ' . $waiting . ' warten auf den Sammel-Push' . ($due ? ' um ' . date('H:i', $due) . ' Uhr' : '') : '') . '.'],
+            ['type' => 'Button', 'caption' => 'Wartende Meldungen verwerfen', 'onClick' => 'IPS_RequestAction($id, "PushQueueClear", 0); echo "Verworfen.";']
+        ];
     }
 
     // ---------------------------------------------------------------------
@@ -1098,11 +1535,11 @@ abstract class MeldezentraleBase extends IPSModule
         }
         $pushSev = [];
         foreach (self::SEVERITIES as $code => $label) {
-            $pushSev[] = ['type' => 'CheckBox', 'name' => 'PushSev_' . $code, 'caption' => $label];
+            $pushSev[] = ['type' => 'CheckBox', 'name' => 'PushOnSev_' . $code, 'caption' => $label];
         }
         $pushTopic = [];
         foreach (self::TOPICS as $code => $label) {
-            $pushTopic[] = ['type' => 'CheckBox', 'name' => 'PushTopic_' . $code, 'caption' => $label];
+            $pushTopic[] = ['type' => 'CheckBox', 'name' => 'PushOnTopic_' . $code, 'caption' => $label];
         }
 
         return [
@@ -1158,14 +1595,7 @@ abstract class MeldezentraleBase extends IPSModule
             [
                 'type'    => 'ExpansionPanel',
                 'caption' => 'Push-Benachrichtigungen',
-                'items'   => [
-                    ['type' => 'SelectInstance', 'name' => 'PushVisuID', 'caption' => 'Visualisierung (Kachel-Visu oder WebFront)'],
-                    ['type' => 'SelectObject', 'name' => 'PushTargetID', 'caption' => 'Ziel beim Antippen (optional)'],
-                    ['type' => 'Label', 'caption' => 'Push senden bei diesen Schweregraden:'],
-                    ['type' => 'RowLayout', 'items' => $pushSev],
-                    ['type' => 'Label', 'caption' => '... oder bei diesen Themen:'],
-                    ['type' => 'RowLayout', 'items' => $pushTopic]
-                ]
+                'items'   => $this->PushFormItems($pushSev, $pushTopic)
             ]
         ];
     }
@@ -1174,6 +1604,7 @@ abstract class MeldezentraleBase extends IPSModule
     {
         return [
             ['type' => 'Button', 'caption' => 'Alle quittieren', 'onClick' => 'IPS_RequestAction($id, "AckAll", true);'],
+            ['type' => 'Button', 'caption' => 'Test-Push senden', 'onClick' => 'IPS_RequestAction($id, "PushTest", 0); echo "Test-Push gesendet.";'],
             ['type' => 'Button', 'caption' => 'Protokoll leeren', 'confirm' => 'Wirklich alle Einträge und aktiven Störungen löschen? Störungen erscheinen erst wieder, wenn sie behoben waren und erneut auftreten.', 'onClick' => 'IPS_RequestAction($id, "Clear", true);']
         ];
     }

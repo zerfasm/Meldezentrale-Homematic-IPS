@@ -32,6 +32,7 @@ class Tagesbericht extends IPSModule
         foreach (['Faults', 'Batteries', 'Updates', 'System', 'Radio'] as $s) {
             $this->RegisterPropertyBoolean('Sec_' . $s, true);
         }
+        $this->RegisterPropertyBoolean('PushEnabled', true);
         $this->RegisterPropertyInteger('PushVisuID', 0);
         $this->RegisterPropertyInteger('PushTargetID', 0);
         $this->RegisterPropertyInteger('MailID', 0);
@@ -78,6 +79,7 @@ class Tagesbericht extends IPSModule
                     ['type' => 'CheckBox', 'name' => 'Sec_Radio', 'caption' => 'Geräte mit schlechtem Funkempfang']
                 ]],
                 ['type' => 'ExpansionPanel', 'caption' => 'Push', 'items' => [
+                    ['type' => 'CheckBox', 'name' => 'PushEnabled', 'caption' => 'Tagesbericht per Push senden (aus = nur E-Mail und Variable)'],
                     ['type' => 'SelectInstance', 'name' => 'PushVisuID', 'caption' => 'Visualisierung (Kachel-Visu oder WebFront, leer = kein Push)'],
                     ['type' => 'SelectObject', 'name' => 'PushTargetID', 'caption' => 'Ziel beim Antippen (optional, z. B. die Variable Tagesbericht)']
                 ]],
@@ -427,7 +429,7 @@ class Tagesbericht extends IPSModule
         $title = 'Tagesbericht ' . date('d.m.Y', $r['ts']);
         $body = $this->Summary($r);
         $visu = $this->ReadPropertyInteger('PushVisuID');
-        if ($visu > 0 && IPS_InstanceExists($visu)) {
+        if ($this->ReadPropertyBoolean('PushEnabled') && $visu > 0 && IPS_InstanceExists($visu)) {
             $target = $this->ReadPropertyInteger('PushTargetID');
             if (function_exists('VISU_PostNotification')) {
                 @VISU_PostNotification($visu, $title, $body, $r['counts']['errors'] ? 'Warning' : 'Info', $target > 0 ? $target : ($this->ListVariable() ?: $this->InstanceID));

@@ -46,7 +46,19 @@ Voraussetzung: IP-Symcon **7.1 oder neuer** (für die eigene Kachel).
 
 **Speicherung:** Pro Instanz eine JSON-Datei in `<Symcon-Verzeichnis>/Meldezentrale/<InstanzID>.json`. Standard: höchstens 1000 Einträge und 30 Tage. Gleiche Meldungen innerhalb von 5 Minuten werden zu einem Eintrag mit Zähler (z. B. „12×“) zusammengefasst.
 
-**Push:** Visualisierung auswählen und festlegen, bei welchen Schweregraden oder Themen eine Push-Nachricht kommt. Standard: Fehler und Batterie.
+**Push** (ab 1.17, in beiden Meldeprotokollen unter *Push-Benachrichtigungen*):
+
+- **Hauptschalter** „Push-Benachrichtigungen senden“, auch als Schalter `Push-Benachrichtigungen` in der Visu. Aus = keine einzige Push-Nachricht, wartende werden verworfen.
+- **Auswahl:** Push kommt nur, wenn Schweregrad **und** Thema angehakt sind. Standard: nur *Fehler*, bei den Themen Batterie, Erreichbarkeit, Sicherheit und Wartung.
+- **Nur Störungen:** Einzelne Logmeldungen (Symcon-Meldungsfenster, CCU-Systemprotokoll) werden standardmäßig nicht gepusht, nur neue Störungen. Eigene Meldungen per `MZC_AddMessage`/`MZS_AddMessage` zählen nicht als Logmeldung.
+- **Wiederholsperre:** Dieselbe Meldung höchstens einmal in 60 Minuten (z. B. ein Gerät, das ständig kurz nicht erreichbar ist).
+- **Sammeln:** Alle Meldungen aus 10 Minuten kommen als eine Nachricht („3 neue Meldungen“). Was bis dahin schon behoben ist, fällt weg. Alternativ „Jede Meldung sofort einzeln“.
+- **Ruhezeit** 22–7 Uhr (Schalter `Push: Ruhezeit` in der Visu): nachts wird gesammelt und um 7 Uhr als eine Nachricht geschickt. Fehler zum Thema Sicherheit (Sabotage) kommen immer sofort.
+- **Tageslimit:** höchstens 20 Push-Nachrichten pro Tag, danach eine Nachricht „Push-Limit erreicht“ und Ruhe bis morgen (Sabotage ausgenommen).
+- **Push-Ausnahmen:** Muster für Quelle oder Text, die geloggt, aber nie gepusht werden.
+- Im Formular stehen die Zahlen von heute (gesendet, unterdrückt, wartend), dazu die Buttons *Test-Push senden* und *Wartende Meldungen verwerfen*.
+
+Hinweis zum Update auf 1.17: Die Push-Auswahl hat neue Standardwerte, die alte Auswahl (Fehler oder Batterie) wird nicht übernommen. Die gewählte Visualisierung bleibt.
 
 ### CCU-Systemprotokoll (optional)
 
@@ -143,7 +155,7 @@ Eigene Instanz **Funkqualitaet** (Präfix `MZR_`), Liste `Funkqualität Homemati
 
 Eigene Instanz **Tagesbericht** (Präfix `MZT_`). Einmal täglich zur eingestellten Uhrzeit (Standard 8:00):
 
-- Push-Nachricht mit den Zahlen über die gewählte Visualisierung.
+- Push-Nachricht mit den Zahlen über die gewählte Visualisierung (abschaltbar mit „Tagesbericht per Push senden“).
 - Optional E-Mail mit allen Details über eine SMTP-Instanz (Empfänger wie in der SMTP-Instanz oder eigener).
 - Inhalt je Abschnitt schaltbar: aktive Störungen, Batterien, Firmware- und Symcon-Updates, Systemprüfung, Funk. Optional nur senden, wenn es etwas gibt.
 - Der letzte Bericht steht als Variable `Tagesbericht` im Ordner Servicemeldungen.
