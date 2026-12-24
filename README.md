@@ -206,6 +206,14 @@ MZC_Rescan($id);                // neue Geräte einlesen
 
 ## Änderungen
 
+### 1.22
+
+- Batterieliste: neue Spalte *LOWBAT ab* neben der Spannung. Das ist die im Gerät eingestellte Schwelle „Batterie leer“ (`LOW_BAT_LIMIT`), einmal täglich per XML-RPC von der CCU gelesen (Port 2001 BidCos, 2010 HmIP). Geräte ohne diese Einstellung zeigen „–“. Dort lässt sich in der Konfiguration unter *LOWBAT-Schwelle von Hand eintragen* ein Wert hinterlegen (nur Anzeige).
+
+### 1.21
+
+- Batteriemonitor: Je Gerät wird innerhalb von 24 Stunden nur ein Wechsel per Button eingetragen, weitere Klicks werden ignoriert. Statt des Buttons steht dort so lange „✓ (Datum, Uhrzeit) eingetragen“. Nach dem Löschen des Eintrags in der Historie ist der Button sofort wieder da.
+
 ### 1.20
 
 - Batteriemonitor: Batteriewechsel werden nur noch über den Button *Gewechselt* eingetragen (neuer Schalter, Standard ein). Die Automatik lässt sich dort wieder einschalten.

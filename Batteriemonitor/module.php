@@ -48,6 +48,8 @@ class Batteriemonitor extends IPSModule
 
     // So schnell wird keine frische Batterie leer: Kommt LOWBAT in dieser Zeit zurueck, war es kein Wechsel
     private const MIN_LIFE_DAYS = 30;
+    // Button: je Geraet hoechstens ein Eintrag in dieser Zeit (Sekunden)
+    private const BUTTON_LOCK = 86400;
     private const SRC_LOWBAT = 'LOWBAT behoben';
 
     public function Create()
@@ -65,17 +67,21 @@ class Batteriemonitor extends IPSModule
         $this->RegisterPropertyBoolean('LowbatFromCCU', true);
         $this->RegisterPropertyInteger('TrendDays', 30);
         $this->RegisterPropertyString('BatteryOverrides', '[]');
+        // LOWBAT-Schwelle von Hand, fuer Geraete ohne LOW_BAT_LIMIT
+        $this->RegisterPropertyString('ManualLimits', '[]');
         $this->RegisterPropertyBoolean('UseServiceCategory', true);
         $this->RegisterPropertyInteger('ServiceCategoryID', 0);
 
         $this->RegisterAttributeString('Watched', '[]');
         $this->RegisterAttributeString('DeviceTypes', '{}');
         $this->RegisterAttributeString('Prefilled', '[]');
+        $this->RegisterAttributeString('LowbatLimits', '{}');
         $this->RegisterAttributeInteger('ListVariableID', 0);
         $this->RegisterAttributeInteger('HistoryVariableID', 0);
         $this->RegisterAttributeInteger('StatsVariableID', 0);
 
         $this->RegisterTimer('Refresh', 0, 'MZB_Refresh($_IPS[\'TARGET\']);');
+        $this->RegisterTimer('Limits', 0, 'MZB_UpdateLowbatLimits($_IPS[\'TARGET\']);');
         $this->RegisterTimer('CcuCheck', 0, 'MZB_CheckServiceMessages($_IPS[\'TARGET\']);');
     }
 
@@ -176,6 +182,15 @@ class Batteriemonitor extends IPSModule
                 'values'   => $values
             ]]
         ];
+        // auch Seriennummern anbieten, die es nicht mehr gibt, sonst ist die gespeicherte Auswahl ungueltig
+        $optLimit = array_merge([['caption' => '– wählen –', 'value' => '']], $optActive);
+        $known = array_column($optLimit, 'value');
+        foreach (json_decode($this->ReadPropertyString('ManualLimits'), true) ?: [] as $m) {
+            if (!in_array((string) $m['Key'], $known)) {
+                $known[] = (string) $m['Key'];
+                $optLimit[] = ['caption' => (string) $m['Key'], 'value' => (string) $m['Key']];
+            }
+        }
         return json_encode([
             'elements' => [
                 ['type' => 'Label', 'caption' => 'Überwacht die Batterien aller Homematic-Geräte (BidCos und HmIP).'],
@@ -220,6 +235,24 @@ class Batteriemonitor extends IPSModule
                 ],
                 [
                     'type'    => 'ExpansionPanel',
+                    'caption' => 'LOWBAT-Schwelle von Hand eintragen',
+                    'items'   => [
+                        ['type' => 'Label', 'caption' => 'Nur für Geräte, bei denen in der Batterieliste unter "LOWBAT ab" ein Strich steht. Der Wert dient nur der Anzeige und ändert nichts am Gerät. Ein Eintrag hier hat Vorrang vor dem Wert der CCU.'],
+                        [
+                            'type'     => 'List',
+                            'name'     => 'ManualLimits',
+                            'rowCount' => 6,
+                            'add'      => true,
+                            'delete'   => true,
+                            'columns'  => [
+                                ['caption' => 'Gerät', 'name' => 'Key', 'width' => 'auto', 'add' => '', 'edit' => ['type' => 'Select', 'options' => $optLimit]],
+                                ['caption' => 'LOWBAT ab', 'name' => 'Limit', 'width' => '140px', 'add' => 0, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2, 'suffix' => ' V', 'minimum' => 0, 'maximum' => 15]]
+                            ]
+                        ]
+                    ]
+                ],
+                [
+                    'type'    => 'ExpansionPanel',
                     'caption' => 'Ablage im Objektbaum',
                     'items'   => [
                         ['type' => 'CheckBox', 'name' => 'UseServiceCategory', 'caption' => 'In den Ordner "Servicemeldungen" legen, Listen als eigene Variablen dort'],
@@ -229,7 +262,8 @@ class Batteriemonitor extends IPSModule
             ],
             'actions' => [
                 ['type' => 'Button', 'caption' => 'Geräte neu einlesen', 'onClick' => 'MZB_Rescan($id);'],
-                ['type' => 'Button', 'caption' => 'Liste aktualisieren', 'onClick' => 'MZB_Refresh($id);']
+                ['type' => 'Button', 'caption' => 'Liste aktualisieren', 'onClick' => 'MZB_Refresh($id);'],
+                ['type' => 'Button', 'caption' => 'LOWBAT-Schwellen von der CCU lesen', 'onClick' => 'echo MZB_UpdateLowbatLimits($id) . " Schwellen gelesen";']
             ],
             'status' => []
         ]);
@@ -278,6 +312,8 @@ class Batteriemonitor extends IPSModule
         });
         $this->SetBuffer('Devices', json_encode($devices));
         $this->UpdateDeviceProfile($devices);
+        // Schwellen gleich danach im Hintergrund lesen (ein Aufruf je Geraet), dann 1x taeglich
+        $this->SetTimerInterval('Limits', 5 * 1000);
         $this->PrefillMissing($devices);
         $this->Render();
     }
@@ -301,6 +337,74 @@ class Batteriemonitor extends IPSModule
         if (!array_key_exists('set', $old) || ($old['set'] ?? null) !== ($new['set'] ?? null)) {
             $this->Render();
         }
+    }
+
+    /**
+     * Schwelle "Batterie leer" (LOW_BAT_LIMIT) aller Geraete von der CCU lesen, per XML-RPC getParamset (MASTER).
+     * Nicht jedes Geraet hat den Parameter. Liefert die Anzahl der bekannten Schwellen.
+     */
+    public function UpdateLowbatLimits(): int
+    {
+        $this->SetTimerInterval('Limits', 86400 * 1000);
+        $limits = json_decode($this->ReadAttributeString('LowbatLimits'), true) ?: [];
+        $dead = []; // nicht erreichbare Schnittstellen nur einmal versuchen
+        foreach ($this->Devices() as $serial => $d) {
+            $serial = (string) $serial;
+            $port = $d['protocol'] == 'HmIP' ? 2010 : 2001;
+            $answered = false;
+            foreach (IPS_GetInstanceListByModuleID(self::HM_SOCKET) as $sid) {
+                $host = (string) @IPS_GetProperty($sid, 'Host');
+                if ($host == '') {
+                    continue;
+                }
+                // BidCos: Parameter am Geraet, HmIP: am Kanal 0
+                foreach ($port == 2010 ? [$serial . ':0', $serial] : [$serial] as $address) {
+                    if (isset($dead[$host . $port])) {
+                        break;
+                    }
+                    $res = $this->RpcMaster($host, $port, $address);
+                    if ($res === null) {
+                        $dead[$host . $port] = true;
+                        $this->SendDebug('LOWBAT-Schwelle', $host . ':' . $port . ' nicht erreichbar', 0);
+                        break;
+                    }
+                    if (strpos($res, '<fault>') !== false) {
+                        continue; // Geraet oder Kanal hier unbekannt
+                    }
+                    $answered = true;
+                    if (preg_match('#<name>LOW_BAT_LIMIT</name>\s*<value>\s*(?:<\w+>)?\s*([0-9.]+)#', $res, $m) && (float) $m[1] > 0) {
+                        $limits[$serial] = round((float) $m[1], 2);
+                        continue 3;
+                    }
+                }
+            }
+            if ($answered) {
+                unset($limits[$serial]); // Geraet hat keine (oder keine eingestellte) Schwelle
+            }
+        }
+        $this->WriteAttributeString('LowbatLimits', json_encode((object) $limits));
+        $this->Render();
+        return count($limits);
+    }
+
+    private function RpcMaster(string $host, int $port, string $address): ?string
+    {
+        $body = '<?xml version="1.0"?><methodCall><methodName>getParamset</methodName><params><param><value><string>' . htmlspecialchars($address)
+            . '</string></value></param><param><value><string>MASTER</string></value></param></params></methodCall>';
+        $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/xml', 'content' => $body, 'timeout' => 5]]);
+        $res = @file_get_contents('http://' . $host . ':' . $port . '/', false, $ctx);
+        return $res === false ? null : $res;
+    }
+
+    /** Schwelle eines Geraets: [Volt, von Hand eingetragen] oder null */
+    private function LowbatLimit(string $serial, array $auto, array $manual): ?array
+    {
+        foreach ($manual as $m) {
+            if ((string) $m['Key'] === $serial && (float) $m['Limit'] > 0) {
+                return [(float) $m['Limit'], true];
+            }
+        }
+        return isset($auto[$serial]) ? [(float) $auto[$serial], false] : null;
     }
 
     /** Batteriewechsel von Hand eintragen (Seriennummer) */
@@ -434,6 +538,15 @@ class Batteriemonitor extends IPSModule
         $d = $devices[$serial];
         $ts = $ts ?? time();
         $this->WithStore(function (array &$store) use ($serial, $source, $before, $after, $d, $ts) {
+            if ($source == 'Button') {
+                // erneuter Klick: nicht doppelt eintragen (Pruefung innerhalb der Sperre, auch bei gleichzeitigen Anfragen)
+                foreach ($store['history'] as $h) {
+                    if ($h['serial'] == $serial && $ts - $h['ts'] < self::BUTTON_LOCK) {
+                        $this->SendDebug('Wechsel', $serial . ': schon eingetragen am ' . date('d.m.Y H:i', $h['ts']) . ', Klick ignoriert', 0);
+                        return false;
+                    }
+                }
+            }
             unset($store['pending'][$serial], $store['jump'][$serial]);
             // neue Batterie: Vergleichswerte der alten verwerfen
             $store['peaks'][$serial] = $after !== null ? [intdiv(time(), 3600) => $after] : [];
@@ -928,8 +1041,11 @@ class Batteriemonitor extends IPSModule
     {
         $store = $this->LoadStore();
         $rows = [];
+        $autoLimits = json_decode($this->ReadAttributeString('LowbatLimits'), true) ?: [];
+        $manualLimits = json_decode($this->ReadPropertyString('ManualLimits'), true) ?: [];
         $ccu = $this->ReadPropertyBoolean('LowbatFromCCU') ? $this->CcuLowbat() : null;
         foreach ($this->Devices() as $serial => $d) {
+            $limit = $this->LowbatLimit((string) $serial, $autoLimits, $manualLimits);
             if (isset($store['excluded'][$serial])) {
                 continue;
             }
@@ -978,6 +1094,8 @@ class Batteriemonitor extends IPSModule
                 'protocol' => $d['protocol'],
                 'battery'  => $battery,
                 'voltage'  => $v,
+                'limit'    => $limit[0] ?? null,
+                'limitManual' => $limit[1] ?? false,
                 'pct'      => $pct,
                 'state'    => $state,
                 'lowbat'   => $low,
@@ -1255,19 +1373,24 @@ class Batteriemonitor extends IPSModule
                 . $td . $type . '</td>'
                 . $td . ($r['battery'] != '' ? htmlspecialchars($r['battery']) : $this->BatterySelect($r['serial'])) . '</td>'
                 . '<td style="' . self::CSS_TD . ';white-space:nowrap" data-s="' . ($r['voltage'] ?? '') . '">' . $volt . '</td>'
+                . $tdS($r['limit'] ?? '') . ($r['limit'] !== null
+                    ? '<span style="white-space:nowrap" title="' . ($r['limitManual'] ? 'von Hand eingetragen' : 'Einstellung des Geräts, von der CCU gelesen') . '">' . $this->FmtV($r['limit']) . '</span>'
+                    : $muted . '–</span>') . '</td>'
                 . $tdS($r['trend'] ?? '') . $trend . '</td>'
                 . $tdS($r['last'] ?: '') . $last . '</td>'
                 . $tdS($r['lastLife'] ?? '') . $life . '</td>'
                 . $tdS($r['state'] == 'low' ? 0 : ($r['fcDays'] ?? '')) . $fc . '</td>'
-                . $td . '<a href="' . $hook . 'a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> '
+                . $td . ($r['last'] !== null && time() - $r['last'] < self::BUTTON_LOCK
+                    ? '<span style="opacity:.6;font-size:.9em;white-space:nowrap" title="Rückgängig: in der Historie löschen">✓ ' . date('d.m. H:i', $r['last']) . ' eingetragen</span> '
+                    : '<a href="' . $hook . 'a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> ')
                 . '<a href="#" onclick="return mzbHist' . $this->InstanceID . '(\'' . htmlspecialchars($r['serial'], ENT_QUOTES) . '\')" style="' . self::CSS_BTN . '">Historie (' . ($histCount[$r['serial']] ?? 0) . ')</a> '
                 . '<a href="' . $hook . 'a=exclude&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Ausblenden\')" style="' . self::CSS_BTN . '" title="Gerät aus der Batterieliste entfernen">Ausblenden</a></td>'
                 . '</tr>';
         }
         if ($html == '') {
-            $html = '<tr><td colspan="12" style="' . self::CSS_TD . ';opacity:.6">Keine batteriebetriebenen Homematic-Geräte gefunden</td></tr>';
+            $html = '<tr><td colspan="13" style="' . self::CSS_TD . ';opacity:.6">Keine batteriebetriebenen Homematic-Geräte gefunden</td></tr>';
         }
-        $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th></th></tr>';
+        $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>LOWBAT ab</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th></th></tr>';
         return $this->Script() . $this->PopupScript($byDevice, $names)
             . '<div id="mzbListView' . $this->InstanceID . '">' . $sum . '<table class="mzsort" data-key="bat' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table></div>'
             . Meldezentrale_SortScript();
