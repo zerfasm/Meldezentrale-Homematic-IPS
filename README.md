@@ -94,7 +94,15 @@ Außerdem gibt es die Variable **Batteriestatistik**. Sie zeigt den aktuellen Zu
 
 Spannung: HmIP über `OPERATING_VOLTAGE`, BidCos-Thermostate über `BATTERY_STATE`. Andere BidCos-Geräte liefern nur `LOWBAT`.
 **Zustand** (ab 1.18): *schwach* nur, wenn die CCU für das Gerät eine LOWBAT-Servicemeldung führt (Abfrage jede Minute). Damit stimmen Batterieliste, Zähler, Tagesbericht, CCU-Protokoll und CCU überein. Eine niedrige Spannung allein (unter 15 % der Spanne 1,1–1,5 V je Zelle) ergibt *beobachten*. Die LOWBAT-Variable in Symcon gilt nur, wenn die CCU nicht lesbar ist. Abschaltbar mit dem Schalter *„Batterie schwach“ nur bei LOWBAT-Servicemeldung der CCU*.
-Wechsel werden so erkannt: Spannungssprung (Standard 0,3 V), LOWBAT von schwach auf OK oder Button.
+
+**Wechsel eintragen** (ab 1.20): Standardmäßig nur über den Button *Gewechselt* in der Batterieliste. Der Schalter *Batteriewechsel nur per Button „Gewechselt“ eintragen* steht oben in der Konfiguration des Batteriemonitors und gilt für alle Geräte. Ist er aus, gilt zusätzlich die Automatik:
+
+- **Geräte mit Spannungswert:** Die Spannung steigt um mindestens 0,3 V (einstellbar) über den Höchstwert der letzten 24 Stunden. Ein kurzer Spannungseinbruch mit Erholung zählt nicht.
+- **Geräte nur mit LOWBAT** (z. B. Tür-/Fensterkontakte): Verschwindet LOWBAT, wird der Wechsel nur vorgemerkt und erst eingetragen, wenn LOWBAT 7 Tage (einstellbar) wegbleibt, dann mit dem ursprünglichen Datum. Kommt LOWBAT innerhalb von 30 Tagen zurück, wird der Eintrag wieder entfernt.
+- **Button *Gewechselt*:** trägt den Wechsel sofort ein, wird nie automatisch entfernt. Bei Geräten nur mit LOWBAT ist das der sicherste Weg.
+
+Die Schwelle „Batterie leer“ (`LOW_BAT_LIMIT`) wertet das Gerät selbst aus und meldet nur das Ergebnis als LOWBAT. Das Modul nutzt sie also indirekt. Nicht jedes Gerät hat diese Einstellung, der HM-Sec-SCo z. B. nicht.
+
 Prognose: aus dem Spannungstrend seit dem letzten Wechsel (das Archiv wird automatisch eingeschaltet) und der bisherigen Laufzeit des Geräts. Die Prognose ist eine grobe Schätzung.
 Alle batteriebetriebenen Homematic-Geräte werden automatisch erkannt. Das sind alle Geräte mit LOWBAT/LOW_BAT. Den Gerätetyp liest das Modul von der CCU: zuerst per ReGa-Skript über Port 8181, sonst per XML-RPC über die Ports 2001, 2010 und 2000. Die Batterie ermittelt das Modul aus der eingebauten Tabelle `libs/batteries.json` mit rund 130 Homematic-Typen. Die Tabelle basiert auf der Geräte-Bibliothek von [Battery Notes](https://github.com/andrew-codechimp/HA-Battery-Notes), MIT-Lizenz, © Andrew Jackson. Die Instanz-Konfiguration zeigt alle erkannten Geräte. Was dort fehlt, trägst du unter *Fehlende Batterietypen nachtragen* ein.
 
@@ -195,3 +203,15 @@ MZC_Rescan($id);                // neue Geräte einlesen
 - Symcon-Meldungen werden per `IPS_GetSnapshotChanges` gelesen, Standard alle 5 Sekunden. Eigene Meldungen der Meldezentrale werden ignoriert, damit keine Endlosschleife entsteht.
 - Neue Homematic-Geräte werden beim Neustart oder über „Geräte neu einlesen“ erkannt.
 - Servicemeldungen, die die CCU löscht, werden automatisch als „Behoben“ abgeschlossen.
+
+## Änderungen
+
+### 1.20
+
+- Batteriemonitor: Batteriewechsel werden nur noch über den Button *Gewechselt* eingetragen (neuer Schalter, Standard ein). Die Automatik lässt sich dort wieder einschalten.
+
+### 1.19
+
+- Batteriemonitor: Schwankt LOWBAT bei einer schwachen Batterie zwischen „schwach“ und „OK“, entsteht kein falscher Batteriewechsel mehr.
+- Batteriemonitor: Kurze Spannungseinbrüche und ungültige Messwerte (0 V) lösen keinen Wechsel mehr aus.
+- Falsche Einträge früherer Versionen (mehrere „LOWBAT behoben“ desselben Geräts innerhalb von 30 Tagen) werden beim ersten Start einmalig entfernt. Vorher wird die Datei als `<InstanzID>….vor-1.19.bak` im Ordner `Meldezentrale` gesichert.
