@@ -93,7 +93,7 @@ Dritte Instanz **Batteriemonitor** (Präfix `MZB_`). Sie legt im Ordner Servicem
 Außerdem gibt es die Variable **Batteriestatistik**. Sie zeigt den aktuellen Zustand, eine Einkaufsliste für die nächsten 3 Monate, den Bestand je Batterietyp mit dem Verbrauch der letzten 12 Monate, die Wechsel pro Monat und Jahr, die Ø Haltedauer je Gerätetyp und die 3 Geräte mit der kürzesten Laufzeit.
 
 Spannung: HmIP über `OPERATING_VOLTAGE`, BidCos-Thermostate über `BATTERY_STATE`. Andere BidCos-Geräte liefern nur `LOWBAT`.
-**Zustand** (ab 1.18): *schwach* nur, wenn die CCU für das Gerät eine LOWBAT-Servicemeldung führt (Abfrage jede Minute). Damit stimmen Batterieliste, Zähler, Tagesbericht, CCU-Protokoll und CCU überein. Eine niedrige Spannung allein (unter 15 % der Spanne 1,1–1,5 V je Zelle) ergibt *beobachten*. Die LOWBAT-Variable in Symcon gilt nur, wenn die CCU nicht lesbar ist. Abschaltbar mit dem Schalter *„Batterie schwach“ nur bei LOWBAT-Servicemeldung der CCU*.
+**Zustand** (ab 1.18): *schwach* nur, wenn die CCU für das Gerät eine LOWBAT-Servicemeldung führt (Abfrage jede Minute). Damit stimmen Batterieliste, Zähler, Tagesbericht, CCU-Protokoll und CCU überein. *Beobachten* (ab 1.23) heißt: Die Spannung liegt höchstens 0,2 V (einstellbar) über der LOWBAT-Schwelle des Geräts, z. B. bis 2,30 V bei einer Schwelle von 2,10 V. Ist keine Schwelle bekannt, gelten 1,1 V je Zelle als leer. Die LOWBAT-Variable in Symcon gilt nur, wenn die CCU nicht lesbar ist. Abschaltbar mit dem Schalter *„Batterie schwach“ nur bei LOWBAT-Servicemeldung der CCU*.
 
 **Wechsel eintragen** (ab 1.20): Standardmäßig nur über den Button *Gewechselt* in der Batterieliste. Der Schalter *Batteriewechsel nur per Button „Gewechselt“ eintragen* steht oben in der Konfiguration des Batteriemonitors und gilt für alle Geräte. Ist er aus, gilt zusätzlich die Automatik:
 
@@ -205,6 +205,11 @@ MZC_Rescan($id);                // neue Geräte einlesen
 - Servicemeldungen, die die CCU löscht, werden automatisch als „Behoben“ abgeschlossen.
 
 ## Änderungen
+
+### 1.23
+
+- Batteriemonitor: „beobachten“ richtet sich nach der LOWBAT-Schwelle des Geräts und kommt erst ab 0,2 V darüber (einstellbar). Bisher galt fest „unter 1,26 V je Zelle“, also schon unter 2,52 V bei zwei Batterien.
+- Balken und Restlaufzeit rechnen ebenfalls mit der Schwelle des Geräts. Von Hand eingetragene Schwellen gelten dafür auch.
 
 ### 1.22
 

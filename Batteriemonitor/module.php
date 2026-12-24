@@ -69,6 +69,8 @@ class Batteriemonitor extends IPSModule
         $this->RegisterPropertyString('BatteryOverrides', '[]');
         // LOWBAT-Schwelle von Hand, fuer Geraete ohne LOW_BAT_LIMIT
         $this->RegisterPropertyString('ManualLimits', '[]');
+        // "beobachten" ab so viel Volt ueber der LOWBAT-Schwelle
+        $this->RegisterPropertyFloat('WatchMargin', 0.2);
         $this->RegisterPropertyBoolean('UseServiceCategory', true);
         $this->RegisterPropertyInteger('ServiceCategoryID', 0);
 
@@ -198,6 +200,7 @@ class Batteriemonitor extends IPSModule
                 ['type' => 'NumberSpinner', 'name' => 'JumpThreshold', 'caption' => 'Automatik: Wechsel erkennen bei Spannungsanstieg ab', 'suffix' => 'V', 'digits' => 2],
                 ['type' => 'NumberSpinner', 'name' => 'LowbatStableDays', 'caption' => 'Automatik, Geräte ohne Spannungswert: Wechsel erst zählen, wenn LOWBAT so lange weg ist', 'suffix' => 'Tage', 'minimum' => 1, 'maximum' => 30],
                 ['type' => 'NumberSpinner', 'name' => 'TrendDays', 'caption' => 'Zeitraum für den Spannungstrend', 'suffix' => 'Tage', 'minimum' => 7],
+                ['type' => 'NumberSpinner', 'name' => 'WatchMargin', 'caption' => '"Beobachten" ab so viel Volt über der LOWBAT-Schwelle des Geräts', 'suffix' => 'V', 'digits' => 2, 'minimum' => 0, 'maximum' => 2],
                 ['type' => 'CheckBox', 'name' => 'LowbatFromCCU', 'caption' => '"Batterie schwach" nur bei LOWBAT-Servicemeldung der CCU (empfohlen, gleich wie CCU und CCU-Protokoll). Niedrige Spannung allein = "beobachten".'],
                 ['type' => 'CheckBox', 'name' => 'ShowListSummary', 'caption' => 'Übersicht (schwach / beobachten / OK / Geräte gesamt) über der Batterieliste anzeigen'],
                 ['type' => 'CheckBox', 'name' => 'EnableArchive', 'caption' => 'Archivierung der Spannungs-Variablen automatisch einschalten (nötig für Trend und Prognose)'],
@@ -237,7 +240,7 @@ class Batteriemonitor extends IPSModule
                     'type'    => 'ExpansionPanel',
                     'caption' => 'LOWBAT-Schwelle von Hand eintragen',
                     'items'   => [
-                        ['type' => 'Label', 'caption' => 'Nur für Geräte, bei denen in der Batterieliste unter "LOWBAT ab" ein Strich steht. Der Wert dient nur der Anzeige und ändert nichts am Gerät. Ein Eintrag hier hat Vorrang vor dem Wert der CCU.'],
+                        ['type' => 'Label', 'caption' => 'Nur für Geräte, bei denen in der Batterieliste unter "LOWBAT ab" ein Strich steht. Der Wert gilt für die Anzeige, die Stufe "beobachten" und die Restlaufzeit, am Gerät ändert er nichts. Ein Eintrag hier hat Vorrang vor dem Wert der CCU.'],
                         [
                             'type'     => 'List',
                             'name'     => 'ManualLimits',
@@ -1062,12 +1065,15 @@ class Batteriemonitor extends IPSModule
             }
             $battery = $this->BatteryFor($serial, $d['type']);
             $cells = $this->Cells($battery, $v, $store['voltage'][$serial] ?? null);
-            $pct = $v !== null ? max(0, min(1, ($v / $cells - self::CELL_EMPTY) / (self::CELL_FULL - self::CELL_EMPTY))) : null;
+            // leer = LOWBAT-Schwelle des Geraets, ohne Schwelle 1,1 V je Zelle
+            $empty = $limit[0] ?? $cells * self::CELL_EMPTY;
+            $full = max($cells * self::CELL_FULL, $empty + 0.1);
+            $pct = $v !== null ? max(0, min(1, ($v - $empty) / ($full - $empty))) : null;
 
             $state = 'ok';
-            if ($low || ($ccu === null && $pct !== null && $pct < 0.15)) {
+            if ($low || ($ccu === null && $v !== null && $v <= $empty + 0.0001)) {
                 $state = 'low';
-            } elseif ($pct !== null && $pct < 0.4) {
+            } elseif ($v !== null && $v <= $empty + $this->ReadPropertyFloat('WatchMargin') + 0.0001) {
                 $state = 'watch';
             }
 
@@ -1104,7 +1110,7 @@ class Batteriemonitor extends IPSModule
                 'lastLife' => $last && $last['days'] !== null ? (int) $last['days'] : null,
                 'avgLife'  => count($lives) > 0 ? (int) round(array_sum($lives) / count($lives)) : null,
                 'nLives'   => count($lives),
-                'forecast' => $this->Forecast($low, $v, $cells, $trend, $last, $lives, $fcDays),
+                'forecast' => $this->Forecast($low, $v, $empty, $trend, $last, $lives, $fcDays),
                 'fcDays'   => $fcDays,
                 'avgDays'  => count($lives) > 0 ? array_sum($lives) / count($lives) : null
             ];
@@ -1207,7 +1213,7 @@ class Batteriemonitor extends IPSModule
     }
 
     /** Grobe Restlaufzeit als Text */
-    private function Forecast(bool $low, ?float $v, int $cells, ?array $trend, ?array $last, array $lives, ?float &$days = null): string
+    private function Forecast(bool $low, ?float $v, float $empty, ?array $trend, ?array $last, array $lives, ?float &$days = null): string
     {
         $days = null;
         if ($low) {
@@ -1217,7 +1223,7 @@ class Batteriemonitor extends IPSModule
         $estimates = [];
         // a) Spannungstrend
         if ($v !== null && $trend !== null && $trend['slope'] < -0.0005) {
-            $estimates[] = max(0, ($v - $cells * self::CELL_EMPTY) / -$trend['slope']);
+            $estimates[] = max(0, ($v - $empty) / -$trend['slope']);
         }
         // b) bisherige Laufzeiten dieses Geraets
         if ($last !== null && count($lives) > 0) {
