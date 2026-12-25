@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../libs/Structure.php';
+require_once __DIR__ . '/../libs/Airtime.php';
 
 /**
  * Funkqualitaet Homematic
@@ -17,6 +18,8 @@ require_once __DIR__ . '/../libs/Structure.php';
  */
 class Funkqualitaet extends IPSModule
 {
+    use MeldezentraleAirtime;
+
     private const HM_SOCKET = '{A151ECE9-D733-4FB9-AA15-7F7DD10C58AF}';
     private const HM_DEVICE = '{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}';
     private const CCU_LOG = '{820A68C6-07FF-4671-9421-2FD3B8B427F0}';
@@ -44,6 +47,7 @@ class Funkqualitaet extends IPSModule
         $this->RegisterAttributeString('Data', '{}');
         $this->RegisterAttributeInteger('ListVariableID', 0);
         $this->RegisterTimer('Update', 0, 'MZR_Update($_IPS[\'TARGET\']);');
+        $this->AirtimeCreate();
     }
 
     public function ApplyChanges()
@@ -61,6 +65,8 @@ class Funkqualitaet extends IPSModule
                 $this->SetValue($ident, $this->ReadPropertyBoolean($ident));
             }
         }
+        $this->RegisterVariableBoolean('MeasureAirtime', 'Sendezeit messen', '~Switch', 22);
+        $this->EnableAction('MeasureAirtime');
         $this->RegisterMessage(0, IPS_KERNELMESSAGE);
         if (IPS_GetKernelRunlevel() == KR_READY) {
             $this->Start();
@@ -78,6 +84,10 @@ class Funkqualitaet extends IPSModule
     {
         if ($Ident == 'WriteState') {
             $this->WriteState();
+            return;
+        }
+        if ($Ident == 'MeasureAirtime') {
+            $Value ? $this->AirtimeStart() : $this->AirtimePoll(true);
             return;
         }
         if ($Ident == 'ShowUnknown' || $Ident == 'ShowNoObject') {
@@ -100,6 +110,7 @@ class Funkqualitaet extends IPSModule
                 ['type' => 'CheckBox', 'name' => 'ShowNoObject', 'caption' => 'Geräte ohne Symcon-Objekt (ohne ID, z. B. virtuelle Kanäle INT…, HMIP-RCV-50) zeigen'],
                 ['type' => 'CheckBox', 'name' => 'ForwardToLog', 'caption' => 'Dauerhaft schlechten Empfang als Hinweis ins Meldeprotokoll CCU schreiben'],
                 ['type' => 'NumberSpinner', 'name' => 'ForwardAfter', 'caption' => '… wenn so oft hintereinander schlecht', 'suffix' => 'Prüfungen', 'minimum' => 1],
+                ['type' => 'NumberSpinner', 'name' => 'AirtimeHours', 'caption' => 'Sendezeit messen: Dauer', 'suffix' => 'Stunden', 'minimum' => 1, 'maximum' => 24],
                 [
                     'type'    => 'ExpansionPanel',
                     'caption' => 'Ablage im Objektbaum',
@@ -109,7 +120,11 @@ class Funkqualitaet extends IPSModule
                     ]
                 ]
             ],
-            'actions' => [['type' => 'Button', 'caption' => 'Jetzt aktualisieren', 'onClick' => 'MZR_Update($id);']],
+            'actions' => [
+                ['type' => 'Button', 'caption' => 'Jetzt aktualisieren', 'onClick' => 'MZR_Update($id);'],
+                ['type' => 'Button', 'caption' => 'Sendezeit messen: Start', 'onClick' => 'echo MZR_StartAirtime($id);'],
+                ['type' => 'Button', 'caption' => 'Sendezeit messen: Stopp', 'onClick' => 'MZR_StopAirtime($id);']
+            ],
             'status'  => []
         ]);
     }
@@ -119,7 +134,26 @@ class Funkqualitaet extends IPSModule
         $this->SetupStructure();
         $this->SetTimerInterval('Update', max(5, $this->ReadPropertyInteger('Interval')) * 60 * 1000);
         $this->Update();
+        $this->AirtimeResume();
         $this->SetStatus(102);
+    }
+
+    /** Messung der Sendezeit je Geraet starten, Rueckgabe: Text fuer den Benutzer */
+    public function StartAirtime()
+    {
+        return $this->AirtimeStart();
+    }
+
+    /** Messung vorzeitig beenden, die CCU protokolliert danach wieder wie vorher */
+    public function StopAirtime()
+    {
+        $this->AirtimePoll(true);
+    }
+
+    /** Zwischenstand lesen (Timer) */
+    public function PollAirtime()
+    {
+        $this->AirtimePoll(false);
     }
 
     /** Empfang und Duty Cycle neu einlesen */
@@ -462,15 +496,15 @@ class Funkqualitaet extends IPSModule
         return $i['ccu'] ? 'Standard (CCU)' : 'LAN-Gateway ' . ($i['name'] != '' ? trim(preg_replace('/^LAN[- ]?Gateway\b/i', '', $i['name'])) ?: $address : $address);
     }
 
-    /** XML-RPC-Aufruf ohne Parameter am BidCos-Dienst der CCU (Port 2001); null = nicht lesbar */
-    private function RpcBidcos(string $host, int $sid, string $method): ?string
+    /** XML-RPC-Aufruf ohne oder mit einem Zahlen-Parameter am BidCos-Dienst der CCU (Port 2001); null = nicht lesbar */
+    private function RpcBidcos(string $host, int $sid, string $method, ?int $param = null): ?string
     {
         $header = 'Content-Type: text/xml';
         $user = (string) @IPS_GetProperty($sid, 'Username');
         if ($user != '') {
             $header .= "\r\nAuthorization: Basic " . base64_encode($user . ':' . (string) @IPS_GetProperty($sid, 'Password'));
         }
-        $body = '<?xml version="1.0"?><methodCall><methodName>' . $method . '</methodName><params></params></methodCall>';
+        $body = '<?xml version="1.0"?><methodCall><methodName>' . $method . '</methodName><params>' . ($param !== null ? '<param><value><i4>' . $param . '</i4></value></param>' : '') . '</params></methodCall>';
         $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => $header, 'content' => $body, 'timeout' => 10]]);
         $res = @file_get_contents('http://' . $host . ':2001/', false, $ctx);
         if ($res === false || strpos($res, 'faultCode') !== false) {
@@ -787,6 +821,7 @@ class Funkqualitaet extends IPSModule
     private function SetupStructure(): void
     {
         if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
+            $this->RegisterVariableString('AirtimeList', 'Sendezeit je Gerät', '~HTMLBox', 31);
             return;
         }
         $cat = Meldezentrale_FindServiceCategory($this->ReadPropertyInteger('ServiceCategoryID'));
@@ -797,5 +832,9 @@ class Funkqualitaet extends IPSModule
         $this->WriteAttributeInteger('ListVariableID', $vid);
         $this->RegisterReference($vid);
         $this->UnregisterVariable('RadioList');
+        $vid = Meldezentrale_ListVariable($cat, 'Sendezeit' . $this->InstanceID, 'Sendezeit je Gerät (Duty Cycle)', 109);
+        $this->WriteAttributeInteger('AirtimeVariableID', $vid);
+        $this->RegisterReference($vid);
+        $this->UnregisterVariable('AirtimeList');
     }
 }

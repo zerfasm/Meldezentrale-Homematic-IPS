@@ -158,7 +158,16 @@ Eigene Instanz **Funkqualitaet** (Präfix `MZR_`), Liste `Funkqualität Homemati
 - Duty Cycle der CCU (BidCos per XML-RPC, HmIP per DUTY_CYCLE_LEVEL) und der LAN-Gateways.
 - Schalter (Konfiguration und Visu „Anzeige: …“): Geräte ohne Empfangswert („kein Wert“) und Geräte ohne Symcon-Objekt (ohne ID, z. B. virtuelle Kanäle INT…, HMIP-RCV-50) ein- oder ausblenden. Standard: ausgeblendet. Zähler und Tagesbericht zählen dieselben Geräte wie die Liste.
 - Ist ein Gerät mehrere Prüfungen hintereinander schlecht, kommt ein Hinweis ins Meldeprotokoll CCU (abschaltbar).
-- `MZR_Update($id)`, `MZR_GetQuality($id)`.
+- `MZR_Update($id)`, `MZR_GetQuality($id)`, `MZR_StartAirtime($id)`, `MZR_StopAirtime($id)`.
+
+### Sendezeit je Gerät (ab 1.29)
+
+Die CCU nennt den Duty Cycle nur je Funkmodul oder Gateway, nicht je Gerät. Der Schalter *Sendezeit messen* (oder der Knopf in der Instanz) wertet deshalb das Protokoll der CCU aus:
+
+- Für die Dauer der Messung (Standard 1 Stunde, einstellbar bis 24) stellt das Modul den BidCos-Dienst der CCU auf die Protokollstufe DEBUG und liest jede Minute `/var/log/messages`. Danach stellt es die vorherige Stufe wieder ein, auch nach einem Neustart von Symcon. Wird die Instanz während einer Messung gelöscht, bleibt die Stufe bis zum Neustart der CCU auf DEBUG.
+- Die Liste *Sendezeit je Gerät (Duty Cycle)* zeigt je Gerät die Befehle des Funkzugangs, wie viele davon einen Weckruf (Burst) brauchten, wie viele ohne Antwort blieben und wie viele Telegramme quittiert wurden.
+- Die Sendezeit ist eine Schätzung: Befehl 20 ms, Weckruf zusätzlich 360 ms, ohne Antwort dreifach, Quittung 17 ms (mit AES 37 ms). Zum Vergleich steht der echte Duty Cycle der CCU darüber.
+- Nur BidCos. HmIP-Geräte laufen über einen anderen Dienst der CCU.
 
 ## Tagesbericht
 
@@ -204,6 +213,10 @@ MZC_Rescan($id);                // neue Geräte einlesen
 - Servicemeldungen, die die CCU löscht, werden automatisch als „Behoben“ abgeschlossen.
 
 ## Änderungen
+
+### 1.29
+
+- Funkqualität: neue Messung *Sendezeit je Gerät*. Sie zeigt, welche BidCos-Geräte den Duty Cycle der CCU und der LAN-Gateways verursachen.
 
 ### 1.28.1
 
