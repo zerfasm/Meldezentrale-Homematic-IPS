@@ -153,6 +153,7 @@ Eigene Instanz **Funkqualitaet** (Präfix `MZR_`), Liste `Funkqualität Homemati
 - Empfang je Gerät in beide Richtungen: *Empfang Gerät ↓* (RSSI_DEVICE, wie gut das Gerät die CCU hört) und *Empfang CCU ↑* (RSSI_PEER, wie gut die CCU das Gerät hört). Die Pfeile sind dieselben wie in der Geräteliste der CCU. Näher an 0 ist besser.
 - Quelle (ab 1.25): BidCos-Geräte live per XML-RPC `rssiInfo` (Port 2001), wie in der CCU-Oberfläche. HmIP-Geräte über ReGa (Port 8181). Sind beide nicht lesbar, gelten die RSSI-Variablen in Symcon. *Wert vom* ist bei `rssiInfo` der Zeitpunkt des Abrufs, sonst der Zeitpunkt der letzten Übertragung an die CCU (blass, wenn älter als ein Tag).
 - Abruf alle 15 Minuten (einstellbar, mindestens 5), sofort mit *Jetzt aktualisieren*. Die Batterieliste zeigt dieselben Werte in der Spalte *Empfang*.
+- Funkzugang (ab 1.28): zeigt je BidCos-Gerät, ob es am *Standard (CCU)*, also am Funkmodul der CCU, oder an einem *LAN-Gateway* hängt. Das ist die in der CCU eingestellte Zuordnung (XML-RPC `listDevices`, Feld `INTERFACE`). Darf ein Gerät selbst wechseln, steht *wechselt automatisch* dabei, den momentanen Zugang meldet die CCU dann nicht. Der Empfang gilt für den zugeordneten Zugang; hat die CCU dafür keinen Wert, für den mit dem besten Empfang (*Empfang von anderem Zugang*). HmIP-Geräte haben keine solche Zuordnung („–“). Die Gateway-Namen kommen aus `rfd.conf` der CCU (nur Name und Seriennummer, nicht der Schlüssel), sonst steht die Seriennummer da.
 - Farben und Einstufung (ab 1.27): grün = gut, gelb = mäßig (schlechter als −80 dBm), rot = schlecht (schlechter als −100 dBm). Die CCU hat keine festen Stufen, sie blendet von Grün (−20) über Gelb (−100) nach Rot (−120) über. Die Grenzen sind einstellbar und gelten auch für Zähler, Tagesbericht und den Hinweis im Meldeprotokoll. BidCos-Geräte liefern nicht immer beide Werte (dann „–“).
 - Duty Cycle der CCU (BidCos per XML-RPC, HmIP per DUTY_CYCLE_LEVEL) und der LAN-Gateways.
 - Schalter (Konfiguration und Visu „Anzeige: …“): Geräte ohne Empfangswert („kein Wert“) und Geräte ohne Symcon-Objekt (ohne ID, z. B. virtuelle Kanäle INT…, HMIP-RCV-50) ein- oder ausblenden. Standard: ausgeblendet. Zähler und Tagesbericht zählen dieselben Geräte wie die Liste.
@@ -203,6 +204,12 @@ MZC_Rescan($id);                // neue Geräte einlesen
 - Servicemeldungen, die die CCU löscht, werden automatisch als „Behoben“ abgeschlossen.
 
 ## Änderungen
+
+### 1.28
+
+- Funkqualität: neue Spalte *Funkzugang* (Standard (CCU) oder LAN-Gateway mit Name) für BidCos-Geräte, sortierbar. Die Batterieliste zeigt ihn unter den Empfangswerten.
+- Funkqualität: Hören mehrere Zugänge ein Gerät, zählt jetzt der Empfang am zugeordneten Zugang. Bisher zählte immer der beste.
+- Duty Cycle: LAN-Gateways erscheinen mit ihrem Namen aus der CCU statt mit der Seriennummer.
 
 ### 1.27
 

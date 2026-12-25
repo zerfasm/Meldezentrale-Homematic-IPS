@@ -11,6 +11,7 @@ require_once __DIR__ . '/../libs/Structure.php';
  *    BidCos: live per XML-RPC rssiInfo (wie die Geraeteliste der CCU). Der BidCos-Dienst der CCU (rfd) meldet
  *    geaenderte RSSI-Werte nicht weiter, die Datenpunkte in ReGa und die Symcon-Variablen veralten daher.
  *    HmIP und Fallback: Datenpunkte ueber ReGa (Port 8181), sonst Symcon-Variablen der Homematic-Instanzen
+ *  - Funkzugang der BidCos-Geraete (Standard = Funkmodul der CCU, oder LAN-Gateway): INTERFACE/ROAMING aus listDevices
  *  - Duty Cycle der CCU (BidCos per XML-RPC listBidcosInterfaces, HmIP per DUTY_CYCLE_LEVEL)
  *  - Liste "Funkqualität Homematic" im Ordner Servicemeldungen
  */
@@ -129,8 +130,10 @@ class Funkqualitaet extends IPSModule
         if ($devices === null) {
             $devices = $this->ReadSymconVariables();
         }
+        $interfaces = $this->ReadInterfaces();
+        $devices = $this->ApplyAccess($devices, $interfaces);
         $devices = $this->ApplyLiveRssi($devices);
-        $duty = $this->ReadDutyCycle($devices);
+        $duty = $this->ReadDutyCycle($devices, $interfaces);
         foreach ($devices as $sn => &$d) {
             $d['quality'] = $this->Quality($d['dev'], $d['peer']);
             $d['badCount'] = $d['quality'] == 'bad' ? (($old['devices'][$sn]['badCount'] ?? 0) + 1) : 0;
@@ -149,7 +152,8 @@ class Funkqualitaet extends IPSModule
         $this->WriteSummary($data);
         $this->Render($data);
         // Batterieliste zeigt dieselben Empfangswerte: bei Aenderung gleich neu zeichnen
-        if ($this->RssiValues($old['devices'] ?? []) != $this->RssiValues($devices)) {
+        if ($this->RssiValues($old['devices'] ?? []) != $this->RssiValues($devices)
+            || $this->AccessNames($old['devices'] ?? []) != $this->AccessNames($devices)) {
             foreach (IPS_GetInstanceListByModuleID(self::BATTERY_MONITOR) as $id) {
                 @IPS_RequestAction($id, 'WriteState', 0);
             }
@@ -163,6 +167,18 @@ class Funkqualitaet extends IPSModule
         foreach ($devices as $sn => $d) {
             if ($d['dev'] !== null || $d['peer'] !== null) {
                 $out[$sn] = [$d['dev'], $d['peer']];
+            }
+        }
+        return $out;
+    }
+
+    /** Seriennummer => Funkzugang als Text, nur BidCos-Geraete mit bekannter Zuordnung */
+    private function AccessNames(array $devices): array
+    {
+        $out = [];
+        foreach ($devices as $sn => $d) {
+            if (isset($d['access'])) {
+                $out[$sn] = $d['access']['name'];
             }
         }
         return $out;
@@ -195,7 +211,7 @@ class Funkqualitaet extends IPSModule
         $this->SetValue('CountBad', $cnt['bad']);
         $this->SetValue('CountMedium', $cnt['medium']);
         Meldezentrale_WriteSummary($this->InstanceID, 'radio', ['bad' => $bad, 'duty' => $duty, 'dutyHigh' => $dutyHigh, 'counts' => $cnt,
-            'rssi' => $this->RssiValues($data['devices'] ?? []), 'limits' => [$this->ReadPropertyInteger('LimitMedium'), $this->ReadPropertyInteger('LimitPoor')]]);
+            'rssi' => $this->RssiValues($data['devices'] ?? []), 'access' => $this->AccessNames($data['devices'] ?? []), 'limits' => [$this->ReadPropertyInteger('LimitMedium'), $this->ReadPropertyInteger('LimitPoor')]]);
     }
 
     /** Geraete, die laut den Schaltern in Liste und Zaehlern erscheinen */
@@ -253,7 +269,7 @@ class Funkqualitaet extends IPSModule
                 continue;
             }
             $out = $out ?? [];
-            $res = substr($res, 0, (int) strpos($res . '<xml>', '<xml>'));
+            $res = $this->Utf8(substr($res, 0, (int) strpos($res . '<xml>', '<xml>')));
             foreach (preg_split('/\r?\n/', $res) as $line) {
                 $p = explode("\t", rtrim($line, "\r"));
                 if (count($p) < 7 || $p[0] == '' || strpos($p[0], 'BidCoS') === 0) {
@@ -271,6 +287,138 @@ class Funkqualitaet extends IPSModule
             }
         }
         return $out;
+    }
+
+    /** Die CCU liefert Texte je nach Version in ISO-8859-1 */
+    private function Utf8(string $s): string
+    {
+        return preg_match('//u', $s) || !function_exists('mb_convert_encoding') ? $s : mb_convert_encoding($s, 'UTF-8', 'ISO-8859-1');
+    }
+
+    /** Einfache Strukturen einer XML-RPC-Antwort als Liste von Feld => Text */
+    private function RpcStructs(string $res): array
+    {
+        $out = [];
+        preg_match_all('#<struct>(.*?)</struct>#s', $res, $structs);
+        foreach ($structs[1] as $st) {
+            $f = [];
+            preg_match_all('#<member>\s*<name>([^<]+)</name>\s*<value>\s*(?:<(?:string|i4|int|boolean)>)?([^<]*)#', $st, $m, PREG_SET_ORDER);
+            foreach ($m as $mm) {
+                $f[trim($mm[1])] = $this->Utf8(html_entity_decode(trim($mm[2]), ENT_QUOTES));
+            }
+            $out[] = $f;
+        }
+        return $out;
+    }
+
+    /** Funkmodul und LAN-Gateways je CCU: Host => Seriennummer => [ccu, default, name, connected, duty] */
+    private function ReadInterfaces(): array
+    {
+        $out = [];
+        foreach ($this->Hosts() as $host => $sid) {
+            $res = $this->RpcBidcos((string) $host, $sid, 'listBidcosInterfaces');
+            if ($res === null) {
+                continue;
+            }
+            $names = null;
+            foreach ($this->RpcStructs($res) as $f) {
+                $default = !empty($f['DEFAULT']);
+                $ccu = ($f['TYPE'] ?? '') != '' ? $f['TYPE'] == 'CCU2' : $default;
+                $name = $f['DESCRIPTION'] ?? '';
+                if (!$ccu && $name == '') {
+                    $names = $names ?? $this->GatewayNames((string) $host);
+                    $name = $names[$f['ADDRESS'] ?? ''] ?? '';
+                }
+                $out[$host][$f['ADDRESS'] ?? ''] = [
+                    'ccu'       => $ccu,
+                    'default'   => $default,
+                    'name'      => $name,
+                    'connected' => ($f['CONNECTED'] ?? '1') !== '0',
+                    'duty'      => isset($f['DUTY_CYCLE']) ? (int) $f['DUTY_CYCLE'] : null
+                ];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * In der CCU vergebene Namen der LAN-Gateways. Nur in der Konfigurationsdatei des BidCos-Dienstes vorhanden;
+     * gelesen werden nur Name und Seriennummer, nicht der Sicherheitsschluessel.
+     */
+    private function GatewayNames(string $host): array
+    {
+        $script = 'string stdout; string stderr; system.Exec("grep -e ^Type -e ^Name -e ^Serial /etc/config/rfd.conf", &stdout, &stderr); WriteLine(stdout);';
+        $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/plain', 'content' => $script, 'timeout' => 10]]);
+        $res = @file_get_contents('http://' . $host . ':8181/tclrega.exe', false, $ctx);
+        $out = [];
+        $name = '';
+        $res = $this->Utf8(substr((string) $res, 0, (int) strpos($res . '<xml>', '<xml>')));
+        foreach (preg_split('/\r?\n/', $res) as $line) {
+            $p = array_map('trim', explode('=', $line, 2));
+            if ($p[0] == 'Type') {
+                $name = '';
+            } elseif ($p[0] == 'Name') {
+                $name = $p[1] ?? '';
+            } elseif ($p[0] == 'Serial Number') {
+                if ($name != '') {
+                    $out[$p[1] ?? ''] = $name;
+                }
+                $name = '';
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Funkzugang der BidCos-Geraete. INTERFACE ist die in der CCU eingestellte Zuordnung (Seriennummer des Funkmoduls
+     * oder Gateways). Bei ROAMING wechselt das Geraet selbst zum besten Zugang, den momentanen meldet die CCU nicht.
+     * Gibt es das zugeordnete Gateway nicht mehr, benutzt die CCU ihren Standard-Zugang.
+     */
+    private function ApplyAccess(array $devices, array $interfaces): array
+    {
+        foreach ($this->Hosts() as $host => $sid) {
+            if (empty($interfaces[$host])) {
+                continue;
+            }
+            $res = $this->RpcBidcos((string) $host, $sid, 'listDevices');
+            if ($res === null) {
+                continue;
+            }
+            $default = '';
+            foreach ($interfaces[$host] as $address => $i) {
+                $default = $i['default'] ? (string) $address : $default;
+            }
+            foreach ($this->RpcStructs($res) as $f) {
+                $sn = $f['ADDRESS'] ?? '';
+                if (($f['PARENT'] ?? '') != '' || !isset($f['INTERFACE'], $devices[$sn]) || $devices[$sn]['proto'] != 'BidCos') {
+                    continue;
+                }
+                $address = $f['INTERFACE'];
+                $missing = '';
+                if (!isset($interfaces[$host][$address])) {
+                    $missing = $address;
+                    $address = $default;
+                }
+                $i = $interfaces[$host][$address] ?? null;
+                if ($i === null) {
+                    continue;
+                }
+                $devices[$sn]['access'] = [
+                    'address'   => (string) $address,
+                    'ccu'       => $i['ccu'],
+                    'name'      => $this->AccessName((string) $address, $i),
+                    'connected' => $i['connected'],
+                    'roaming'   => !empty($f['ROAMING']),
+                    'missing'   => $missing
+                ];
+            }
+        }
+        return $devices;
+    }
+
+    private function AccessName(string $address, array $i): string
+    {
+        return $i['ccu'] ? 'Standard (CCU)' : 'LAN-Gateway ' . ($i['name'] != '' ? trim(preg_replace('/^LAN[- ]?Gateway\b/i', '', $i['name'])) ?: $address : $address);
     }
 
     /** XML-RPC-Aufruf ohne Parameter am BidCos-Dienst der CCU (Port 2001); null = nicht lesbar */
@@ -295,6 +443,7 @@ class Funkqualitaet extends IPSModule
      * BidCos-Geraete: aktuelle Werte aus rssiInfo uebernehmen, dieselbe Quelle wie die Geraeteliste der CCU.
      * Aufbau: Geraet => Partner => [Geraet hoert Partner, Partner hoert Geraet], 65536 = unbekannt.
      * Partner koennen auch direkt verknuepfte Geraete sein, es zaehlen nur Funkmodul und Gateways.
+     * Bei mehreren zaehlt der Zugang, dem das Geraet zugeordnet ist, sonst der mit dem besten Empfang.
      */
     private function ApplyLiveRssi(array $devices): array
     {
@@ -315,12 +464,18 @@ class Funkqualitaet extends IPSModule
             }
             foreach ($devices as $sn => &$d) {
                 $best = null;
+                $other = true;
+                $own = ($d['access']['roaming'] ?? true) ? '' : $d['access']['address'];
                 foreach ($info[$sn] ?? [] as $partner => [$dev, $peer]) {
                     if (isset($devices[$partner]) && !$this->IsGateway($devices[$partner]['type'])) {
                         continue;
                     }
                     $x = [$this->Rssi($dev), $this->Rssi($peer)];
-                    // mehrere Funkmodule/Gateways: das mit dem besten Empfang
+                    if ($x != [null, null] && (string) $partner === $own) {
+                        $best = $x;
+                        $other = false;
+                        break;
+                    }
                     if ($x != [null, null] && ($best === null || max($x[0] ?? -999, $x[1] ?? -999) > max($best[0] ?? -999, $best[1] ?? -999))) {
                         $best = $x;
                     }
@@ -328,6 +483,7 @@ class Funkqualitaet extends IPSModule
                 if ($best !== null) {
                     [$d['dev'], $d['peer']] = $best;
                     $d['live'] = true;
+                    $d['other'] = $other && $own !== '';
                 }
             }
             unset($d);
@@ -368,24 +524,13 @@ class Funkqualitaet extends IPSModule
     }
 
     /** Duty Cycle: BidCos-Funkmodule und Gateways per XML-RPC, HmIP per DUTY_CYCLE_LEVEL */
-    private function ReadDutyCycle(array $devices): array
+    private function ReadDutyCycle(array $devices, array $interfaces): array
     {
         $out = [];
-        foreach ($this->Hosts() as $host => $sid) {
-            $res = $this->RpcBidcos((string) $host, $sid, 'listBidcosInterfaces');
-            if ($res === null) {
-                continue;
-            }
-            preg_match_all('#<struct>(.*?)</struct>#s', $res, $structs);
-            foreach ($structs[1] as $st) {
-                $f = [];
-                preg_match_all('#<member>\s*<name>([^<]+)</name>\s*<value>\s*(?:<(?:string|i4|int|boolean)>)?([^<]*)#', $st, $m, PREG_SET_ORDER);
-                foreach ($m as $mm) {
-                    $f[trim($mm[1])] = trim($mm[2]);
-                }
-                if (isset($f['DUTY_CYCLE'])) {
-                    $name = (!empty($f['DEFAULT']) && $f['DEFAULT'] !== '0') ? 'CCU (BidCos)' : ((($f['DESCRIPTION'] ?? '') != '') ? $f['DESCRIPTION'] : 'Gateway ' . ($f['ADDRESS'] ?? ''));
-                    $out[] = ['name' => $name, 'value' => (int) $f['DUTY_CYCLE'], 'connected' => ($f['CONNECTED'] ?? '1') !== '0'];
+        foreach ($interfaces as $list) {
+            foreach ($list as $address => $i) {
+                if ($i['duty'] !== null) {
+                    $out[] = ['name' => $i['ccu'] ? 'CCU (BidCos)' : $this->AccessName((string) $address, $i), 'value' => $i['duty'], 'connected' => $i['connected']];
                 }
             }
         }
@@ -498,7 +643,7 @@ class Funkqualitaet extends IPSModule
         $duty = '';
         foreach ($data['duty'] as $x) {
             $c = $x['value'] >= 80 ? '#e53935' : ($x['value'] >= 50 ? '#f2b705' : '#34a853');
-            $duty .= '<div style="margin-top:4px;white-space:nowrap">' . htmlspecialchars($x['name']) . ' <span style="display:inline-block;width:120px;height:8px;border-radius:4px;background:rgba(128,128,128,.25);vertical-align:middle;margin:0 6px;overflow:hidden"><i style="display:block;height:100%;width:' . max(2, min(100, $x['value'])) . '%;background:' . $c . '"></i></span>' . $x['value'] . ' %'
+            $duty .= '<div style="margin-top:4px">' . htmlspecialchars($x['name']) . ' <span style="display:inline-block;width:120px;height:8px;border-radius:4px;background:rgba(128,128,128,.25);vertical-align:middle;margin:0 6px;overflow:hidden"><i style="display:block;height:100%;width:' . max(2, min(100, $x['value'])) . '%;background:' . $c . '"></i></span>' . $x['value'] . ' %'
                 . (!$x['connected'] ? ' <b style="color:#e53935">getrennt</b>' : '') . '</div>';
         }
         $out .= '<div style="flex:1.4;min-width:260px;padding:8px;border-radius:8px;background:rgba(128,128,128,.08)"><b>Duty Cycle</b>' . ($duty ?: '<div style="opacity:.6;margin-top:4px">nicht abfragbar</div>') . '</div>';
@@ -530,6 +675,7 @@ class Funkqualitaet extends IPSModule
                 . $td . ($map[$sn]['id'] ?? '') . '</td>'
                 . '<td style="' . $css . ';font-family:monospace">' . htmlspecialchars($sn) . '</td>'
                 . $td . htmlspecialchars($d['type'] ?: '?') . '<span style="' . $tag . '">' . $d['proto'] . '</span></td>'
+                . $this->AccessCell($d, $css)
                 . '<td style="' . $css . '" data-s="' . ($d['dev'] ?? '') . '">' . $bar($d['dev'], '↓') . '</td>'
                 . '<td style="' . $css . '" data-s="' . ($d['peer'] ?? '') . '">' . $bar($d['peer'], '↑') . '</td>'
                 . (!empty($d['live'])
@@ -538,10 +684,34 @@ class Funkqualitaet extends IPSModule
                 . '</tr>';
         }
         if ($rows == '') {
-            $rows = '<tr><td colspan="8" style="' . $css . ';opacity:.6">Keine Geräte ' . (count($all) > 0 ? 'zum Anzeigen (' . count($all) . ' ausgeblendet über „Anzeige: …“)' : 'mit Empfangswerten gefunden (ReGa Port 8181 erreichbar?)') . '</td></tr>';
+            $rows = '<tr><td colspan="9" style="' . $css . ';opacity:.6">Keine Geräte ' . (count($all) > 0 ? 'zum Anzeigen (' . count($all) . ' ausgeblendet über „Anzeige: …“)' : 'mit Empfangswerten gefunden (ReGa Port 8181 erreichbar?)') . '</td></tr>';
         }
-        $th = '<tr style="text-align:left;opacity:.7"><th>Qualität</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th title="So gut hört das Gerät die CCU">Empfang Gerät ↓</th><th title="So gut hört die CCU das Gerät">Empfang CCU ↑</th><th>Wert vom</th></tr>';
+        $th = '<tr style="text-align:left;opacity:.7"><th>Qualität</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Funkzugang</th><th title="So gut hört das Gerät die CCU">Empfang Gerät ↓</th><th title="So gut hört die CCU das Gerät">Empfang CCU ↑</th><th>Wert vom</th></tr>';
         return $out . '<table class="mzsort" data-key="rssi' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $rows . '</table>' . Meldezentrale_SortScript();
+    }
+
+    private function AccessCell(array $d, string $css): string
+    {
+        $a = $d['access'] ?? null;
+        if ($a === null) {
+            $title = $d['proto'] == 'HmIP' ? 'Standard oder LAN-Gateway gibt es nur bei BidCos-Geräten' : 'Zuordnung nicht lesbar';
+            return '<td style="' . $css . '" data-s="" title="' . $title . '"><span style="opacity:.55">–</span></td>';
+        }
+        $small = '<div style="font-size:.85em;';
+        $out = ($a['ccu'] ? '' : '<b style="font-weight:600">') . htmlspecialchars($a['name']) . ($a['ccu'] ? '' : '</b>');
+        if (!$a['connected']) {
+            $out .= $small . 'color:#e53935">getrennt</div>';
+        }
+        if ($a['missing'] != '') {
+            $out .= $small . 'opacity:.7">zugeordnetes Gateway ' . htmlspecialchars($a['missing']) . ' fehlt</div>';
+        }
+        if (!empty($d['other'])) {
+            $out .= $small . 'opacity:.7" title="Für den zugeordneten Zugang hat die CCU keinen Empfangswert">Empfang von anderem Zugang</div>';
+        }
+        if ($a['roaming']) {
+            $out .= $small . 'opacity:.7" title="Das Gerät darf den Zugang wechseln. Welchen es gerade nutzt, meldet die CCU nicht.">wechselt automatisch</div>';
+        }
+        return '<td style="' . $css . '" data-s="' . htmlspecialchars($a['name']) . '" title="Seriennummer des Funkzugangs: ' . htmlspecialchars($a['address']) . '">' . $out . '</td>';
     }
 
     private function ListVariable(): int
