@@ -133,6 +133,7 @@ class Funkqualitaet extends IPSModule
         $interfaces = $this->ReadInterfaces();
         $devices = $this->ApplyAccess($devices, $interfaces);
         $devices = $this->ApplyLiveRssi($devices);
+        $devices = $this->KeepLast($devices, $old['devices'] ?? []);
         $duty = $this->ReadDutyCycle($devices, $interfaces);
         foreach ($devices as $sn => &$d) {
             $d['quality'] = $this->Quality($d['dev'], $d['peer']);
@@ -153,6 +154,7 @@ class Funkqualitaet extends IPSModule
         $this->Render($data);
         // Batterieliste zeigt dieselben Empfangswerte: bei Aenderung gleich neu zeichnen
         if ($this->RssiValues($old['devices'] ?? []) != $this->RssiValues($devices)
+            || $this->LastValues($old['devices'] ?? []) != $this->LastValues($devices)
             || $this->AccessNames($old['devices'] ?? []) != $this->AccessNames($devices)) {
             foreach (IPS_GetInstanceListByModuleID(self::BATTERY_MONITOR) as $id) {
                 @IPS_RequestAction($id, 'WriteState', 0);
@@ -167,6 +169,39 @@ class Funkqualitaet extends IPSModule
         foreach ($devices as $sn => $d) {
             if ($d['dev'] !== null || $d['peer'] !== null) {
                 $out[$sn] = [$d['dev'], $d['peer']];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Die CCU haelt die Werte aus rssiInfo nur im Arbeitsspeicher. Nach einem Neustart fehlen sie, bis sich das Geraet
+     * passend meldet ("Empfang Geraet" steckt nur in Statusmeldungen). Dann gilt der letzte bekannte Wert, mit Datum
+     * und nur zur Ansicht: Einstufung, Zaehler und Hinweise richten sich weiter nach aktuellen Werten.
+     */
+    private function KeepLast(array $devices, array $old): array
+    {
+        foreach ($devices as $sn => &$d) {
+            foreach (['dev', 'peer'] as $k) {
+                if (!empty($d['live']) && $d[$k] !== null) {
+                    $d['last'][$k] = [$d[$k], time()];
+                } elseif (($old[$sn]['last'][$k][1] ?? 0) > ($d['last'][$k][1] ?? 0)) {
+                    $d['last'][$k] = $old[$sn]['last'][$k];
+                }
+            }
+        }
+        unset($d);
+        return $devices;
+    }
+
+    /** Seriennummer => [Geraet, CCU], je letzter bekannter Wert [dBm, Zeitpunkt], wo der aktuelle fehlt */
+    private function LastValues(array $devices): array
+    {
+        $out = [];
+        foreach ($devices as $sn => $d) {
+            $x = [$d['dev'] === null ? ($d['last']['dev'] ?? null) : null, $d['peer'] === null ? ($d['last']['peer'] ?? null) : null];
+            if ($x != [null, null]) {
+                $out[$sn] = $x;
             }
         }
         return $out;
@@ -211,7 +246,8 @@ class Funkqualitaet extends IPSModule
         $this->SetValue('CountBad', $cnt['bad']);
         $this->SetValue('CountMedium', $cnt['medium']);
         Meldezentrale_WriteSummary($this->InstanceID, 'radio', ['bad' => $bad, 'duty' => $duty, 'dutyHigh' => $dutyHigh, 'counts' => $cnt,
-            'rssi' => $this->RssiValues($data['devices'] ?? []), 'access' => $this->AccessNames($data['devices'] ?? []), 'limits' => [$this->ReadPropertyInteger('LimitMedium'), $this->ReadPropertyInteger('LimitPoor')]]);
+            'rssi' => $this->RssiValues($data['devices'] ?? []), 'rssiLast' => $this->LastValues($data['devices'] ?? []),
+            'access' => $this->AccessNames($data['devices'] ?? []), 'limits' => [$this->ReadPropertyInteger('LimitMedium'), $this->ReadPropertyInteger('LimitPoor')]]);
     }
 
     /** Geraete, die laut den Schaltern in Liste und Zaehlern erscheinen */
@@ -284,6 +320,11 @@ class Funkqualitaet extends IPSModule
                     'ts'    => max((int) $p[6], (int) ($p[8] ?? 0)),
                     'name'  => $p[7] ?? ''
                 ];
+                foreach (['dev' => 6, 'peer' => 8] as $k => $n) {
+                    if ($out[$p[0]][$k] !== null && (int) ($p[$n] ?? 0) > 0) {
+                        $out[$p[0]]['last'][$k] = [$out[$p[0]][$k], (int) $p[$n]];
+                    }
+                }
             }
         }
         return $out;
@@ -624,7 +665,10 @@ class Funkqualitaet extends IPSModule
         $css = 'padding:4px 6px;border-bottom:1px solid rgba(128,128,128,.25);vertical-align:middle';
         $tag = 'font-size:.8em;padding:0 6px;border-radius:8px;border:1px solid rgba(128,128,128,.6);margin-left:4px;opacity:.85';
         $td = '<td style="' . $css . '">';
-        $bar = function (?int $v, string $arrow) {
+        $bar = function (?int $v, string $arrow, ?array $last) {
+            if ($v === null && $last !== null) {
+                return '<span style="opacity:.55;white-space:nowrap" title="Letzter bekannter Wert, die CCU hat gerade keinen aktuellen">' . $last[0] . ' dBm ' . $arrow . ' <span style="font-size:.85em">vom ' . date('d.m. H:i', $last[1]) . '</span></span>';
+            }
             if ($v === null) {
                 return '<span style="opacity:.55">– ' . $arrow . '</span>';
             }
@@ -656,6 +700,15 @@ class Funkqualitaet extends IPSModule
         if ($hidden > 0) {
             $out .= '<div style="opacity:.6;font-size:.85em;margin-bottom:4px">' . $hidden . ' Gerät' . ($hidden > 1 ? 'e' : '') . ' ohne Empfangswert oder ohne Symcon-Objekt ausgeblendet (Schalter „Anzeige: …“)</div>';
         }
+        $live = array_filter($data['devices'], function ($d) {
+            return !empty($d['live']);
+        });
+        $noDev = count(array_filter($live, function ($d) {
+            return $d['dev'] === null;
+        }));
+        if ($noDev > 0 && $noDev * 2 >= count($live)) {
+            $out .= '<div style="font-size:.85em;margin-bottom:4px;opacity:.8">Für ' . $noDev . ' von ' . count($live) . ' BidCos-Geräten hat die CCU gerade keinen Wert „Empfang Gerät ↓“. Das ist nach einem Neustart der CCU normal, die Werte kommen mit der nächsten Statusmeldung des Geräts zurück.</div>';
+        }
         $map = $this->DeviceMap();
         $rows = '';
         $devs = $data['devices'];
@@ -676,8 +729,8 @@ class Funkqualitaet extends IPSModule
                 . '<td style="' . $css . ';font-family:monospace">' . htmlspecialchars($sn) . '</td>'
                 . $td . htmlspecialchars($d['type'] ?: '?') . '<span style="' . $tag . '">' . $d['proto'] . '</span></td>'
                 . $this->AccessCell($d, $css)
-                . '<td style="' . $css . '" data-s="' . ($d['dev'] ?? '') . '">' . $bar($d['dev'], '↓') . '</td>'
-                . '<td style="' . $css . '" data-s="' . ($d['peer'] ?? '') . '">' . $bar($d['peer'], '↑') . '</td>'
+                . '<td style="' . $css . '" data-s="' . ($d['dev'] ?? $d['last']['dev'][0] ?? '') . '">' . $bar($d['dev'], '↓', $d['last']['dev'] ?? null) . '</td>'
+                . '<td style="' . $css . '" data-s="' . ($d['peer'] ?? $d['last']['peer'][0] ?? '') . '">' . $bar($d['peer'], '↑', $d['last']['peer'] ?? null) . '</td>'
                 . (!empty($d['live'])
                     ? '<td style="' . $css . '" data-s="' . (int) $data['checked'] . '" title="Direkt von der CCU gelesen, wie in der Geräteliste der CCU">' . date('d.m.Y H:i', $data['checked']) . '</td>'
                     : '<td style="' . $css . ($d['ts'] < $data['checked'] - 86400 ? ';opacity:.55' : '') . '" data-s="' . (int) $d['ts'] . '" title="Gespeicherter Wert der CCU, Zeitpunkt der letzten Übertragung">' . ($d['ts'] > 0 ? date('d.m.Y H:i', $d['ts']) : '') . '</td>')

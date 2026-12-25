@@ -1137,10 +1137,12 @@ class Batteriemonitor extends IPSModule
         }
         // Empfangswerte aus der Instanz Funkqualitaet (derselbe Stand wie in deren Liste)
         $rssi = [];
+        $rssiLast = [];
         $access = [];
         $limits = [-80, -100];
         foreach (Meldezentrale_ReadSummaries(self::RADIO, 'radio') as $s) {
             $rssi += $s['rssi'] ?? [];
+            $rssiLast += $s['rssiLast'] ?? [];
             $access += $s['access'] ?? [];
             $limits = $s['limits'] ?? $limits;
         }
@@ -1152,6 +1154,8 @@ class Batteriemonitor extends IPSModule
                 $x = $rssi[$r['serial']][$i] ?? null;
                 if ($x !== null) {
                     $radio .= '<div style="white-space:nowrap" title="' . ($i == 0 ? 'So gut hört das Gerät die CCU' : 'So gut hört die CCU das Gerät') . '">' . $x . ' dBm <b style="color:' . Meldezentrale_RssiColor($x, $limits[0], $limits[1]) . '">' . $arrow . '</b></div>';
+                } elseif (($l = $rssiLast[$r['serial']][$i] ?? null) !== null) {
+                    $radio .= '<div style="white-space:nowrap;opacity:.55" title="Letzter bekannter Wert, die CCU hat gerade keinen aktuellen">' . $l[0] . ' dBm ' . $arrow . ' <span style="font-size:.85em">vom ' . date('d.m.', $l[1]) . '</span></div>';
                 }
             }
             if ($radio != '' && isset($access[$r['serial']])) {

@@ -205,6 +205,11 @@ MZC_Rescan($id);                // neue Geräte einlesen
 
 ## Änderungen
 
+### 1.28.1
+
+- Funkqualität und Batterieliste: Hat die CCU für eine Richtung gerade keinen Empfangswert (zum Beispiel nach einem Neustart), steht statt „–“ der letzte bekannte Wert blass und mit Datum da. Einstufung, Zähler und Hinweise richten sich weiter nur nach aktuellen Werten.
+- Funkqualität: Hinweis über der Liste, wenn der CCU der Wert „Empfang Gerät ↓“ bei mindestens der Hälfte der BidCos-Geräte fehlt.
+
 ### 1.28
 
 - Funkqualität: neue Spalte *Funkzugang* (Standard (CCU) oder LAN-Gateway mit Name) für BidCos-Geräte, sortierbar. Die Batterieliste zeigt ihn unter den Empfangswerten.
