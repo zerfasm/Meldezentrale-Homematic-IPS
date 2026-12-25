@@ -49,11 +49,17 @@ if (!function_exists('Meldezentrale_SortScript')) {
     }
 }
 
-/** Ampelfarbe fuer einen Empfangswert in dBm */
+/**
+ * Farbe fuer einen Empfangswert in dBm, berechnet wie in der Geraeteliste der CCU (device.js, updateRssiColors):
+ * stufenlos von gruen (-20) ueber gelb (-100) nach rot (-120). Die Werte stehen dort fest im Code.
+ */
 if (!function_exists('Meldezentrale_RssiColor')) {
-    function Meldezentrale_RssiColor(int $v, int $medium, int $bad): string
+    function Meldezentrale_RssiColor(int $v): string
     {
-        return $v < $bad ? '#e53935' : ($v < $medium ? '#f2b705' : '#34a853');
+        $part = function (int $from, int $to) use ($v) {
+            return (int) max(0, min(255, round(256 * ($v - $from) / ($to - $from))));
+        };
+        return sprintf('#%02x%02x00', $part(-20, -100), $part(-120, -100));
     }
 }
 

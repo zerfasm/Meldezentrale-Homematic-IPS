@@ -153,7 +153,8 @@ Eigene Instanz **Funkqualitaet** (Präfix `MZR_`), Liste `Funkqualität Homemati
 - Empfang je Gerät in beide Richtungen: *Empfang Gerät ↓* (RSSI_DEVICE, wie gut das Gerät die CCU hört) und *Empfang CCU ↑* (RSSI_PEER, wie gut die CCU das Gerät hört). Die Pfeile sind dieselben wie in der Geräteliste der CCU. Näher an 0 ist besser.
 - Quelle (ab 1.25): BidCos-Geräte live per XML-RPC `rssiInfo` (Port 2001), wie in der CCU-Oberfläche. HmIP-Geräte über ReGa (Port 8181). Sind beide nicht lesbar, gelten die RSSI-Variablen in Symcon. *Wert vom* ist bei `rssiInfo` der Zeitpunkt des Abrufs, sonst der Zeitpunkt der letzten Übertragung an die CCU (blass, wenn älter als ein Tag).
 - Abruf alle 15 Minuten (einstellbar, mindestens 5), sofort mit *Jetzt aktualisieren*. Die Batterieliste zeigt dieselben Werte in der Spalte *Empfang*.
-- Ampel: gut, mäßig (schlechter als −80 dBm), schlecht (schlechter als −90 dBm). Grenzen einstellbar. BidCos-Geräte liefern nicht immer beide Werte (dann „–“).
+- Farben (ab 1.26): wie in der Geräteliste der CCU, stufenlos von Grün (−20 dBm) über Gelb (−100 dBm) nach Rot (−120 dBm). Die CCU hat diese Werte fest im Code, sie lassen sich nicht auslesen.
+- Einstufung: gut, mäßig (schlechter als −80 dBm), schlecht (schlechter als −100 dBm). Eine solche Einstufung hat die CCU nicht. Die Grenzen sind einstellbar und gelten auch für Zähler, Tagesbericht und den Hinweis im Meldeprotokoll. BidCos-Geräte liefern nicht immer beide Werte (dann „–“).
 - Duty Cycle der CCU (BidCos per XML-RPC, HmIP per DUTY_CYCLE_LEVEL) und der LAN-Gateways.
 - Schalter (Konfiguration und Visu „Anzeige: …“): Geräte ohne Empfangswert („kein Wert“) und Geräte ohne Symcon-Objekt (ohne ID, z. B. virtuelle Kanäle INT…, HMIP-RCV-50) ein- oder ausblenden. Standard: ausgeblendet. Zähler und Tagesbericht zählen dieselben Geräte wie die Liste.
 - Ist ein Gerät mehrere Prüfungen hintereinander schlecht, kommt ein Hinweis ins Meldeprotokoll CCU (abschaltbar).
@@ -203,6 +204,11 @@ MZC_Rescan($id);                // neue Geräte einlesen
 - Servicemeldungen, die die CCU löscht, werden automatisch als „Behoben“ abgeschlossen.
 
 ## Änderungen
+
+### 1.26
+
+- Funkqualität und Batterieliste: Empfangswerte haben dieselben Farben wie in der Geräteliste der CCU.
+- Funkqualität: „schlecht“ gilt jetzt erst unter −100 dBm (vorher −90). Das gilt nach dem Update auch in bestehenden Instanzen, eine eigene Einstellung dieser Grenze bitte neu eintragen.
 
 ### 1.25
 
