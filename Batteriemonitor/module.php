@@ -9,7 +9,7 @@ require_once __DIR__ . '/../libs/HookSecurity.php';
  * Batteriemonitor fuer Homematic (BidCos und HmIP)
  *
  *  - Batterieliste: Zustand, Spannung, Trend, letzter Wechsel, geschaetzte Restlaufzeit
- *  - Wechsel-Historie pro Geraet (Spannungssprung, LOWBAT dauerhaft behoben oder Button)
+ *  - Wechsel-Historie pro Geraet (Eintrag nur per Button "Gewechselt")
  *  - Ausgabe als HTML-Variablen im Ordner "Servicemeldungen"
  */
 class Batteriemonitor extends IPSModule
@@ -46,29 +46,22 @@ class Batteriemonitor extends IPSModule
         'HmIP-SWSD'         => 'fest verbaut'
     ];
 
-    // So schnell wird keine frische Batterie leer: Kommt LOWBAT in dieser Zeit zurueck, war es kein Wechsel
-    private const MIN_LIFE_DAYS = 30;
     // Button: je Geraet hoechstens ein Eintrag in dieser Zeit (Sekunden)
     private const BUTTON_LOCK = 86400;
-    private const SRC_LOWBAT = 'LOWBAT behoben';
+    // Spannungsanstieg, der als neue Batterie gilt: nur fuer "vorher -> nachher" beim naechsten Klick, traegt nichts ein
+    private const NEW_BATTERY_RISE = 0.3;
 
     public function Create()
     {
         parent::Create();
         $this->RegisterHookToken();
 
-        $this->RegisterPropertyFloat('JumpThreshold', 0.3);
-        $this->RegisterPropertyInteger('LowbatStableDays', 7);
-        // Wechsel nur ueber den Button "Gewechselt", keine automatische Erkennung
-        $this->RegisterPropertyBoolean('ManualOnly', true);
         $this->RegisterPropertyBoolean('EnableArchive', true);
         $this->RegisterPropertyBoolean('ShowListSummary', true);
         // "schwach" nur, wenn die CCU eine LOWBAT-Servicemeldung fuehrt (wie im CCU-Protokoll)
         $this->RegisterPropertyBoolean('LowbatFromCCU', true);
         $this->RegisterPropertyInteger('TrendDays', 30);
         $this->RegisterPropertyString('BatteryOverrides', '[]');
-        // LOWBAT-Schwelle von Hand, fuer Geraete ohne LOW_BAT_LIMIT
-        $this->RegisterPropertyString('ManualLimits', '[]');
         // "beobachten" ab so viel Volt ueber der LOWBAT-Schwelle
         $this->RegisterPropertyFloat('WatchMargin', 0.2);
         $this->RegisterPropertyBoolean('UseServiceCategory', true);
@@ -184,21 +177,9 @@ class Batteriemonitor extends IPSModule
                 'values'   => $values
             ]]
         ];
-        // auch Seriennummern anbieten, die es nicht mehr gibt, sonst ist die gespeicherte Auswahl ungueltig
-        $optLimit = array_merge([['caption' => '– wählen –', 'value' => '']], $optActive);
-        $known = array_column($optLimit, 'value');
-        foreach (json_decode($this->ReadPropertyString('ManualLimits'), true) ?: [] as $m) {
-            if (!in_array((string) $m['Key'], $known)) {
-                $known[] = (string) $m['Key'];
-                $optLimit[] = ['caption' => (string) $m['Key'], 'value' => (string) $m['Key']];
-            }
-        }
         return json_encode([
             'elements' => [
                 ['type' => 'Label', 'caption' => 'Überwacht die Batterien aller Homematic-Geräte (BidCos und HmIP).'],
-                ['type' => 'CheckBox', 'name' => 'ManualOnly', 'caption' => 'Batteriewechsel nur per Button „Gewechselt“ eintragen (keine automatische Erkennung)'],
-                ['type' => 'NumberSpinner', 'name' => 'JumpThreshold', 'caption' => 'Automatik: Wechsel erkennen bei Spannungsanstieg ab', 'suffix' => 'V', 'digits' => 2],
-                ['type' => 'NumberSpinner', 'name' => 'LowbatStableDays', 'caption' => 'Automatik, Geräte ohne Spannungswert: Wechsel erst zählen, wenn LOWBAT so lange weg ist', 'suffix' => 'Tage', 'minimum' => 1, 'maximum' => 30],
                 ['type' => 'NumberSpinner', 'name' => 'TrendDays', 'caption' => 'Zeitraum für den Spannungstrend', 'suffix' => 'Tage', 'minimum' => 7],
                 ['type' => 'NumberSpinner', 'name' => 'WatchMargin', 'caption' => '"Beobachten" ab so viel Volt über der LOWBAT-Schwelle des Geräts', 'suffix' => 'V', 'digits' => 2, 'minimum' => 0, 'maximum' => 2],
                 ['type' => 'CheckBox', 'name' => 'LowbatFromCCU', 'caption' => '"Batterie schwach" nur bei LOWBAT-Servicemeldung der CCU (empfohlen, gleich wie CCU und CCU-Protokoll). Niedrige Spannung allein = "beobachten".'],
@@ -235,24 +216,6 @@ class Batteriemonitor extends IPSModule
                             ['caption' => 'Batterie (Doppelklick zum Auswählen)', 'name' => 'Battery', 'width' => '260px', 'add' => '', 'edit' => ['type' => 'Select', 'options' => $this->BatteryOptions(true)]]
                         ]
                     ]]
-                ],
-                [
-                    'type'    => 'ExpansionPanel',
-                    'caption' => 'LOWBAT-Schwelle von Hand eintragen',
-                    'items'   => [
-                        ['type' => 'Label', 'caption' => 'Nur für Geräte, bei denen in der Batterieliste unter "LOWBAT ab" ein Strich steht. Der Wert gilt für die Anzeige, die Stufe "beobachten" und die Restlaufzeit, am Gerät ändert er nichts. Ein Eintrag hier hat Vorrang vor dem Wert der CCU.'],
-                        [
-                            'type'     => 'List',
-                            'name'     => 'ManualLimits',
-                            'rowCount' => 6,
-                            'add'      => true,
-                            'delete'   => true,
-                            'columns'  => [
-                                ['caption' => 'Gerät', 'name' => 'Key', 'width' => 'auto', 'add' => '', 'edit' => ['type' => 'Select', 'options' => $optLimit]],
-                                ['caption' => 'LOWBAT ab', 'name' => 'Limit', 'width' => '140px', 'add' => 0, 'edit' => ['type' => 'NumberSpinner', 'digits' => 2, 'suffix' => ' V', 'minimum' => 0, 'maximum' => 15]]
-                            ]
-                        ]
-                    ]
                 ],
                 [
                     'type'    => 'ExpansionPanel',
@@ -325,7 +288,6 @@ class Batteriemonitor extends IPSModule
     public function Refresh()
     {
         $this->SetBuffer('Trend', '');
-        $this->CheckPending();
         $this->Render();
     }
 
@@ -399,17 +361,6 @@ class Batteriemonitor extends IPSModule
         return $res === false ? null : $res;
     }
 
-    /** Schwelle eines Geraets: [Volt, von Hand eingetragen] oder null */
-    private function LowbatLimit(string $serial, array $auto, array $manual): ?array
-    {
-        foreach ($manual as $m) {
-            if ((string) $m['Key'] === $serial && (float) $m['Limit'] > 0) {
-                return [(float) $m['Limit'], true];
-            }
-        }
-        return isset($auto[$serial]) ? [(float) $auto[$serial], false] : null;
-    }
-
     /** Batteriewechsel von Hand eintragen (Seriennummer) */
     public function BatteryChanged(string $Serial)
     {
@@ -420,12 +371,12 @@ class Batteriemonitor extends IPSModule
         // Hat das Geraet die neue Spannung vor dem Klick schon gemeldet, stehen vorher und nachher fest
         $jump = $this->LoadStore()['jump'][$Serial] ?? null;
         if ($jump !== null && time() - $jump['ts'] < 7 * 86400) {
-            $this->AddChange($Serial, 'Button', (float) $jump['before'], (float) $jump['after']);
+            $this->AddChange($Serial, (float) $jump['before'], (float) $jump['after']);
             return;
         }
         // Spannung "nachher" wird mit dem naechsten Messwert des Geraets nachgetragen
         $v = $devices[$Serial]['voltageVar'] > 0 ? (float) GetValue($devices[$Serial]['voltageVar']) : null;
-        $this->AddChange($Serial, 'Button', $v, null);
+        $this->AddChange($Serial, $v, null);
     }
 
     /** Historie als JSON */
@@ -473,10 +424,7 @@ class Batteriemonitor extends IPSModule
     {
         $this->SetupStructure();
         $this->RegisterWebHook();
-        $this->CleanFalseChanges();
         $this->Rescan();
-        $this->CheckPending();
-        $this->Render();
         $this->SetTimerInterval('Refresh', 15 * 60 * 1000);
         $this->SetTimerInterval('CcuCheck', $this->ReadPropertyBoolean('LowbatFromCCU') ? 60 * 1000 : 0);
         $this->SetStatus(102);
@@ -494,40 +442,15 @@ class Batteriemonitor extends IPSModule
                 // Vergleich mit dem Hoechstwert der letzten 24 h: Erholt sich die Spannung nach einem
                 // kurzen Einbruch (Funk, Motor, Kaelte), ist das kein Wechsel.
                 $ref = $this->ReferenceVoltage($serial) ?? ($old !== null && (float) $old > 0 ? (float) $old : null);
-                $pending = $this->LoadStore()['pending'][$serial] ?? null;
                 $this->RememberVoltage($serial, $new);
-                // Messwert gehoert zu einem schon erfassten Wechsel (Button): nicht noch einmal zaehlen
+                // Messwert gehoert zu einem schon erfassten Wechsel (Button): nicht noch einmal merken
                 $filled = $this->FillAfterVoltage($serial, $new);
-                $jump = $this->ReadPropertyFloat('JumpThreshold') - 0.0001;
-                if (!$filled && !$this->RecentChange($serial, 3600)) {
-                    if ($this->ReadPropertyBoolean('ManualOnly')) {
-                        if ($ref !== null && $new - $ref >= $jump) {
-                            // nur merken, eingetragen wird erst mit dem Button
-                            $this->WithStore(function (array &$store) use ($serial, $ref, $new) {
-                                $store['jump'][$serial] = ['ts' => time(), 'before' => $ref, 'after' => $new];
-                                return true;
-                            });
-                        }
-                        break;
-                    }
-                    if ($ref !== null && $new - $ref >= $jump) {
-                        $this->AddChange($serial, 'Spannungssprung', $ref, $new);
-                        return;
-                    }
-                    // Anstieg in mehreren Schritten, nachdem LOWBAT verschwunden ist
-                    if ($pending !== null && $pending['before'] !== null && $new - $pending['before'] >= $jump && !$this->RecentChange($serial, self::MIN_LIFE_DAYS * 86400)) {
-                        $this->AddChange($serial, 'Spannungssprung', (float) $pending['before'], $new);
-                        return;
-                    }
-                }
-                break;
-            }
-            if ($vid == $d['lowbatVar']) {
-                if ($new) {
-                    $this->LowbatReturned($serial);
-                } elseif ($old && !$this->ReadPropertyBoolean('ManualOnly')) {
-                    // Nur vormerken: Eine schwache Batterie erholt sich oft kurz und meldet "OK"
-                    $this->SetPending($serial, $d['voltageVar'] > 0 ? $this->ReferenceVoltage($serial) : null);
+                if (!$filled && $ref !== null && $new - $ref >= self::NEW_BATTERY_RISE - 0.0001) {
+                    // Nur Spannung vorher/nachher fuer den Button merken. Eingetragen wird ausschliesslich per Klick.
+                    $this->WithStore(function (array &$store) use ($serial, $ref, $new) {
+                        $store['jump'][$serial] = ['ts' => time(), 'before' => $ref, 'after' => $new];
+                        return true;
+                    });
                 }
                 break;
             }
@@ -535,22 +458,20 @@ class Batteriemonitor extends IPSModule
         $this->Render();
     }
 
-    private function AddChange(string $serial, string $source, ?float $before, ?float $after, ?int $ts = null): void
+    private function AddChange(string $serial, ?float $before, ?float $after): void
     {
         $devices = $this->Devices();
         $d = $devices[$serial];
-        $ts = $ts ?? time();
-        $this->WithStore(function (array &$store) use ($serial, $source, $before, $after, $d, $ts) {
-            if ($source == 'Button') {
-                // erneuter Klick: nicht doppelt eintragen (Pruefung innerhalb der Sperre, auch bei gleichzeitigen Anfragen)
-                foreach ($store['history'] as $h) {
-                    if ($h['serial'] == $serial && $ts - $h['ts'] < self::BUTTON_LOCK) {
-                        $this->SendDebug('Wechsel', $serial . ': schon eingetragen am ' . date('d.m.Y H:i', $h['ts']) . ', Klick ignoriert', 0);
-                        return false;
-                    }
+        $ts = time();
+        $this->WithStore(function (array &$store) use ($serial, $before, $after, $d, $ts) {
+            // erneuter Klick: nicht doppelt eintragen (Pruefung innerhalb der Sperre, auch bei gleichzeitigen Anfragen)
+            foreach ($store['history'] as $h) {
+                if ($h['serial'] == $serial && $ts - $h['ts'] < self::BUTTON_LOCK) {
+                    $this->SendDebug('Wechsel', $serial . ': schon eingetragen am ' . date('d.m.Y H:i', $h['ts']) . ', Klick ignoriert', 0);
+                    return false;
                 }
             }
-            unset($store['pending'][$serial], $store['jump'][$serial]);
+            unset($store['jump'][$serial]);
             // neue Batterie: Vergleichswerte der alten verwerfen
             $store['peaks'][$serial] = $after !== null ? [intdiv(time(), 3600) => $after] : [];
             $store['seq'] = ($store['seq'] ?? 0) + 1;
@@ -564,12 +485,12 @@ class Batteriemonitor extends IPSModule
                 'before'  => $before,
                 'after'   => $after,
                 'days'    => null,
-                'source'  => $source
+                'source'  => 'Button'
             ];
             $this->RecalcDays($store, $serial);
             return true;
         });
-        $this->SendDebug('Wechsel', $serial . ' (' . $source . ')', 0);
+        $this->SendDebug('Wechsel', $serial . ' (Button)', 0);
         $this->Render();
     }
 
@@ -593,122 +514,6 @@ class Batteriemonitor extends IPSModule
         }
     }
 
-    /** LOWBAT ist verschwunden: moeglichen Wechsel vormerken */
-    private function SetPending(string $serial, ?float $before): void
-    {
-        if ($this->RecentChange($serial, self::MIN_LIFE_DAYS * 86400)) {
-            return; // Wechsel ist schon erfasst (Button oder Spannungssprung)
-        }
-        $this->WithStore(function (array &$store) use ($serial, $before) {
-            $store['pending'][$serial] = ['ts' => time(), 'before' => $before];
-            return true;
-        });
-    }
-
-    /** LOWBAT ist (wieder) da: Vormerkung und einen darauf beruhenden Wechsel zuruecknehmen */
-    private function LowbatReturned(string $serial): void
-    {
-        $this->WithStore(function (array &$store) use ($serial) {
-            $changed = isset($store['pending'][$serial]);
-            unset($store['pending'][$serial]);
-            $n = count($store['history']);
-            $store['history'] = array_values(array_filter($store['history'], function ($h) use ($serial) {
-                return !($h['serial'] == $serial && $this->IsUnproven($h) && time() - $h['ts'] < self::MIN_LIFE_DAYS * 86400);
-            }));
-            if (count($store['history']) != $n) {
-                $this->RecalcDays($store, $serial);
-                $changed = true;
-            }
-            return $changed;
-        });
-    }
-
-    /** Eintrag beruht nur auf LOWBAT, ohne passenden Spannungsanstieg */
-    private function IsUnproven(array $h): bool
-    {
-        return $h['source'] == self::SRC_LOWBAT
-            && ($h['before'] === null || $h['after'] === null || $h['after'] - $h['before'] < $this->ReadPropertyFloat('JumpThreshold') - 0.0001);
-    }
-
-    /** Vorgemerkte Wechsel pruefen: bleibt LOWBAT lange genug weg, wird der Wechsel eingetragen (Timer) */
-    private function CheckPending(): void
-    {
-        $devices = $this->Devices();
-        foreach ($devices as $serial => $d) {
-            if (IPS_VariableExists($d['lowbatVar']) && GetValue($d['lowbatVar'])) {
-                $this->LowbatReturned((string) $serial);
-            }
-        }
-        if ($this->ReadPropertyBoolean('ManualOnly')) {
-            if (count($this->LoadStore()['pending']) > 0) {
-                $this->WithStore(function (array &$store) {
-                    $store['pending'] = [];
-                    return true;
-                });
-            }
-            return;
-        }
-        $wait = max(1, $this->ReadPropertyInteger('LowbatStableDays')) * 86400;
-        $ccu = $this->ReadPropertyBoolean('LowbatFromCCU') ? $this->CcuLowbat() : null;
-        foreach ($this->LoadStore()['pending'] as $serial => $p) {
-            $serial = (string) $serial;
-            if (time() - $p['ts'] < $wait) {
-                continue;
-            }
-            if (isset($ccu[$serial])) {
-                // CCU fuehrt die Servicemeldung noch: Wartezeit beginnt neu
-                $this->SetPending($serial, $p['before']);
-            } elseif (isset($devices[$serial]) && $devices[$serial]['voltageVar'] == 0) {
-                $this->AddChange($serial, self::SRC_LOWBAT, null, null, (int) $p['ts']);
-            } else {
-                // Geraet mit Spannungswert, aber kein Anstieg: kein Wechsel
-                $this->WithStore(function (array &$store) use ($serial) {
-                    unset($store['pending'][$serial]);
-                    return true;
-                });
-            }
-        }
-    }
-
-    /** Einmalig nach dem Update: Fehlerkennungen frueherer Versionen aus der Historie entfernen */
-    private function CleanFalseChanges(): void
-    {
-        $removed = 0;
-        $this->WithStore(function (array &$store) use (&$removed) {
-            if (!empty($store['cleaned119'])) {
-                return false;
-            }
-            $store['cleaned119'] = true;
-            $hist = $store['history'];
-            $keep = array_values(array_filter($hist, function ($h) use ($hist) {
-                if (!$this->IsUnproven($h)) {
-                    return true;
-                }
-                if ($h['before'] !== null && $h['after'] !== null) {
-                    return false; // Spannung ist nicht gestiegen
-                }
-                foreach ($hist as $o) {
-                    if ($o['id'] != $h['id'] && $o['serial'] == $h['serial'] && abs($o['ts'] - $h['ts']) < self::MIN_LIFE_DAYS * 86400) {
-                        return false; // mehrere "Wechsel" in kurzer Zeit: LOWBAT-Flattern
-                    }
-                }
-                return true;
-            }));
-            $removed = count($hist) - count($keep);
-            if ($removed > 0) {
-                @copy($this->StorePath(), $this->StorePath() . '.vor-1.19.bak');
-                $store['history'] = $keep;
-                foreach (array_unique(array_column($hist, 'serial')) as $serial) {
-                    $this->RecalcDays($store, (string) $serial);
-                }
-            }
-            return true;
-        });
-        if ($removed > 0) {
-            $this->LogMessage('Batteriewechsel-Historie bereinigt: ' . $removed . ' falsch erkannte Wechsel entfernt', KL_NOTIFY);
-        }
-    }
-
     /** Hoechste Spannung der letzten 24 Stunden, sonst der letzte bekannte Wert */
     private function ReferenceVoltage(string $serial): ?float
     {
@@ -720,16 +525,6 @@ class Batteriemonitor extends IPSModule
             $peaks[] = $last;
         }
         return count($peaks) > 0 ? (float) max($peaks) : null;
-    }
-
-    private function RecentChange(string $serial, int $seconds): bool
-    {
-        foreach ($this->LoadStore()['history'] as $h) {
-            if ($h['serial'] == $serial && time() - $h['ts'] < $seconds) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private function RememberVoltage(string $serial, float $v): void
@@ -749,7 +544,7 @@ class Batteriemonitor extends IPSModule
         });
     }
 
-    /** Nach Button/LOWBAT: erste neue Spannung innerhalb von 2 Tagen als "nachher" eintragen */
+    /** Nach dem Button: erste neue Spannung innerhalb von 2 Tagen als "nachher" eintragen */
     private function FillAfterVoltage(string $serial, float $v): bool
     {
         $changed = false;
@@ -1045,10 +840,9 @@ class Batteriemonitor extends IPSModule
         $store = $this->LoadStore();
         $rows = [];
         $autoLimits = json_decode($this->ReadAttributeString('LowbatLimits'), true) ?: [];
-        $manualLimits = json_decode($this->ReadPropertyString('ManualLimits'), true) ?: [];
         $ccu = $this->ReadPropertyBoolean('LowbatFromCCU') ? $this->CcuLowbat() : null;
         foreach ($this->Devices() as $serial => $d) {
-            $limit = $this->LowbatLimit((string) $serial, $autoLimits, $manualLimits);
+            $limit = isset($autoLimits[$serial]) ? (float) $autoLimits[$serial] : null;
             if (isset($store['excluded'][$serial])) {
                 continue;
             }
@@ -1066,7 +860,7 @@ class Batteriemonitor extends IPSModule
             $battery = $this->BatteryFor($serial, $d['type']);
             $cells = $this->Cells($battery, $v, $store['voltage'][$serial] ?? null);
             // leer = LOWBAT-Schwelle des Geraets, ohne Schwelle 1,1 V je Zelle
-            $empty = $limit[0] ?? $cells * self::CELL_EMPTY;
+            $empty = $limit ?? $cells * self::CELL_EMPTY;
             $full = max($cells * self::CELL_FULL, $empty + 0.1);
             $pct = $v !== null ? max(0, min(1, ($v - $empty) / ($full - $empty))) : null;
 
@@ -1100,8 +894,7 @@ class Batteriemonitor extends IPSModule
                 'protocol' => $d['protocol'],
                 'battery'  => $battery,
                 'voltage'  => $v,
-                'limit'    => $limit[0] ?? null,
-                'limitManual' => $limit[1] ?? false,
+                'limit'    => $limit,
                 'pct'      => $pct,
                 'state'    => $state,
                 'lowbat'   => $low,
@@ -1380,7 +1173,7 @@ class Batteriemonitor extends IPSModule
                 . $td . ($r['battery'] != '' ? htmlspecialchars($r['battery']) : $this->BatterySelect($r['serial'])) . '</td>'
                 . '<td style="' . self::CSS_TD . ';white-space:nowrap" data-s="' . ($r['voltage'] ?? '') . '">' . $volt . '</td>'
                 . $tdS($r['limit'] ?? '') . ($r['limit'] !== null
-                    ? '<span style="white-space:nowrap" title="' . ($r['limitManual'] ? 'von Hand eingetragen' : 'Einstellung des Geräts, von der CCU gelesen') . '">' . $this->FmtV($r['limit']) . '</span>'
+                    ? '<span style="white-space:nowrap" title="Einstellung des Geräts, von der CCU gelesen">' . $this->FmtV($r['limit']) . '</span>'
                     : $muted . '–</span>') . '</td>'
                 . $tdS($r['trend'] ?? '') . $trend . '</td>'
                 . $tdS($r['last'] ?: '') . $last . '</td>'
@@ -1648,18 +1441,7 @@ class Batteriemonitor extends IPSModule
             $html = '<tr><td colspan="9" style="' . self::CSS_TD . ';opacity:.6">Noch keine Batteriewechsel erfasst</td></tr>';
         }
         $th = '<tr style="text-align:left;opacity:.7"><th>Datum</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Batterie</th><th>Spannung vorher → nachher</th><th>Gehalten</th><th>Erkannt durch</th><th></th></tr>';
-        // vorgemerkte Wechsel nennen, damit ein echter Wechsel nicht vermisst wird
-        $wait = '';
-        $devices = $this->Devices();
-        foreach ($store['pending'] as $serial => $p) {
-            if (isset($devices[$serial]) && ($serialFilter == '' || $serialFilter == $serial)) {
-                $wait .= ($wait == '' ? '' : ', ') . htmlspecialchars($devices[$serial]['label']) . ' (seit ' . date('d.m.Y H:i', $p['ts']) . ')';
-            }
-        }
-        if ($wait != '') {
-            $wait = '<div style="margin-bottom:8px;font-size:.85em;opacity:.75">LOWBAT verschwunden, Wechsel noch nicht bestätigt: ' . $wait . '. Wirklich gewechselt? Dann in der Batterieliste auf „Gewechselt“ klicken.</div>';
-        }
-        return $this->Script() . $wait . '<table class="mzsort" data-key="hist' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>' . Meldezentrale_SortScript();
+        return $this->Script() . '<table class="mzsort" data-key="hist' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table>' . Meldezentrale_SortScript();
     }
 
     /** Auswahlfeld fuer fehlenden Batterietyp direkt in der Liste */
@@ -1861,7 +1643,7 @@ class Batteriemonitor extends IPSModule
         if (!is_array($store)) {
             $store = [];
         }
-        return $store + ['seq' => 0, 'history' => [], 'voltage' => [], 'battery' => [], 'excluded' => [], 'pending' => [], 'peaks' => [], 'jump' => []];
+        return $store + ['seq' => 0, 'history' => [], 'voltage' => [], 'battery' => [], 'excluded' => [], 'peaks' => [], 'jump' => []];
     }
 
     private function WithStore(callable $fn): void

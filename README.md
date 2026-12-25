@@ -88,18 +88,14 @@ Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen`
 Dritte Instanz **Batteriemonitor** (Präfix `MZB_`). Sie legt im Ordner Servicemeldungen zwei Variablen an:
 
 - **Batterieliste:** alle batteriebetriebenen Homematic-Geräte (BidCos und HmIP), die schwächsten oben. Je Gerät stehen dort Zustand, ID, Seriennummer, Typ, Batterie, Spannung, Trend, letzter Wechsel, wie lange die Batterie gehalten hat (zuletzt und im Durchschnitt), geschätzte Restlaufzeit und der Button *Gewechselt*. Die Übersicht darüber (schwach / beobachten / OK / Geräte gesamt) lässt sich in der Instanz-Konfiguration ausschalten, sie steht auch in der Batteriestatistik.
-- **Batteriewechsel-Historie:** jeder Wechsel mit Datum, Spannung vorher und nachher, wie lange die alte Batterie gehalten hat (mit Zeitraum) und wodurch der Wechsel erkannt wurde. Mit `Historie: Gerät` und `Historie: Zeitraum` filterst du die Liste. Ein versehentlich erfasster Wechsel lässt sich per `Löschen` entfernen (auch in der Historie je Gerät); die Haltedauer der übrigen Wechsel wird danach neu berechnet.
+- **Batteriewechsel-Historie:** jeder Wechsel mit Datum, Spannung vorher und nachher, wie lange die alte Batterie gehalten hat (mit Zeitraum). Mit `Historie: Gerät` und `Historie: Zeitraum` filterst du die Liste. Ein versehentlich erfasster Wechsel lässt sich per `Löschen` entfernen (auch in der Historie je Gerät); die Haltedauer der übrigen Wechsel wird danach neu berechnet.
 
 Außerdem gibt es die Variable **Batteriestatistik**. Sie zeigt den aktuellen Zustand, eine Einkaufsliste für die nächsten 3 Monate, den Bestand je Batterietyp mit dem Verbrauch der letzten 12 Monate, die Wechsel pro Monat und Jahr, die Ø Haltedauer je Gerätetyp und die 3 Geräte mit der kürzesten Laufzeit.
 
 Spannung: HmIP über `OPERATING_VOLTAGE`, BidCos-Thermostate über `BATTERY_STATE`. Andere BidCos-Geräte liefern nur `LOWBAT`.
 **Zustand** (ab 1.18): *schwach* nur, wenn die CCU für das Gerät eine LOWBAT-Servicemeldung führt (Abfrage jede Minute). Damit stimmen Batterieliste, Zähler, Tagesbericht, CCU-Protokoll und CCU überein. *Beobachten* (ab 1.23) heißt: Die Spannung liegt höchstens 0,2 V (einstellbar) über der LOWBAT-Schwelle des Geräts, z. B. bis 2,30 V bei einer Schwelle von 2,10 V. Ist keine Schwelle bekannt, gelten 1,1 V je Zelle als leer. Die LOWBAT-Variable in Symcon gilt nur, wenn die CCU nicht lesbar ist. Abschaltbar mit dem Schalter *„Batterie schwach“ nur bei LOWBAT-Servicemeldung der CCU*.
 
-**Wechsel eintragen** (ab 1.20): Standardmäßig nur über den Button *Gewechselt* in der Batterieliste. Der Schalter *Batteriewechsel nur per Button „Gewechselt“ eintragen* steht oben in der Konfiguration des Batteriemonitors und gilt für alle Geräte. Ist er aus, gilt zusätzlich die Automatik:
-
-- **Geräte mit Spannungswert:** Die Spannung steigt um mindestens 0,3 V (einstellbar) über den Höchstwert der letzten 24 Stunden. Ein kurzer Spannungseinbruch mit Erholung zählt nicht.
-- **Geräte nur mit LOWBAT** (z. B. Tür-/Fensterkontakte): Verschwindet LOWBAT, wird der Wechsel nur vorgemerkt und erst eingetragen, wenn LOWBAT 7 Tage (einstellbar) wegbleibt, dann mit dem ursprünglichen Datum. Kommt LOWBAT innerhalb von 30 Tagen zurück, wird der Eintrag wieder entfernt.
-- **Button *Gewechselt*:** trägt den Wechsel sofort ein, wird nie automatisch entfernt. Bei Geräten nur mit LOWBAT ist das der sicherste Weg.
+**Wechsel eintragen** (ab 1.24): ausschließlich über den Button *Gewechselt* in der Batterieliste. Eine automatische Erkennung gibt es nicht. Eingetragen wird der Zeitpunkt des Klicks, je Gerät höchstens einmal in 24 Stunden.
 
 Die Schwelle „Batterie leer“ (`LOW_BAT_LIMIT`) wertet das Gerät selbst aus und meldet nur das Ergebnis als LOWBAT. Das Modul nutzt sie also indirekt. Nicht jedes Gerät hat diese Einstellung, der HM-Sec-SCo z. B. nicht.
 
@@ -205,6 +201,11 @@ MZC_Rescan($id);                // neue Geräte einlesen
 - Servicemeldungen, die die CCU löscht, werden automatisch als „Behoben“ abgeschlossen.
 
 ## Änderungen
+
+### 1.24
+
+- Batteriemonitor: Die automatische Wechsel-Erkennung (LOWBAT, Spannungssprung) ist komplett entfernt, samt ihren Einstellungen. Wechsel entstehen nur noch über den Button *Gewechselt*. Vorhandene Einträge in der Historie bleiben unverändert.
+- Batteriemonitor: Die Liste *LOWBAT-Schwelle von Hand eintragen* ist entfernt. Die Spalte *LOWBAT ab* zeigt nur noch die Schwelle, die das Gerät selbst meldet.
 
 ### 1.23
 
