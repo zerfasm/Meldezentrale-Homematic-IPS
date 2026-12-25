@@ -17,6 +17,7 @@ class Batteriemonitor extends IPSModule
     use MeldezentraleHookSecurity;
 
     private const HM_SOCKET = '{A151ECE9-D733-4FB9-AA15-7F7DD10C58AF}';
+    private const RADIO = '{5CC69B86-3A85-4102-A1AF-07A9CEFA4C4D}';
     private const HM_DEVICE = '{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}';
     private const ARCHIVE = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
     private const WEBHOOK = '{015A6EB8-D6E5-4B93-B496-0D3F77AE9FE1}';
@@ -1134,9 +1135,24 @@ class Batteriemonitor extends IPSModule
         foreach ($rows as $r) {
             $names[$r['serial']] = $r['label'] . ' · ' . $r['serial'];
         }
+        // Empfangswerte aus der Instanz Funkqualitaet (derselbe Stand wie in deren Liste)
+        $rssi = [];
+        $limits = [-80, -90];
+        foreach (Meldezentrale_ReadSummaries(self::RADIO, 'radio') as $s) {
+            $rssi += $s['rssi'] ?? [];
+            $limits = $s['limits'] ?? $limits;
+        }
         $html = '';
         foreach ($rows as $r) {
             $c = $colors[$r['state']];
+            $radio = '';
+            foreach (['↓', '↑'] as $i => $arrow) {
+                $x = $rssi[$r['serial']][$i] ?? null;
+                if ($x !== null) {
+                    $radio .= '<div style="white-space:nowrap" title="' . ($i == 0 ? 'So gut hört das Gerät die CCU' : 'So gut hört die CCU das Gerät') . '">' . $x . ' dBm <b style="color:' . Meldezentrale_RssiColor($x, $limits[0], $limits[1]) . '">' . $arrow . '</b></div>';
+                }
+            }
+            $worst = array_filter($rssi[$r['serial']] ?? [], 'is_int');
             if ($r['voltage'] !== null) {
                 $volt = number_format($r['voltage'], 2, ',', '') . ' V'
                     . '<span style="display:inline-block;width:56px;height:7px;border-radius:4px;background:rgba(128,128,128,.25);margin-left:6px;vertical-align:middle;overflow:hidden">'
@@ -1179,6 +1195,7 @@ class Batteriemonitor extends IPSModule
                 . $tdS($r['last'] ?: '') . $last . '</td>'
                 . $tdS($r['lastLife'] ?? '') . $life . '</td>'
                 . $tdS($r['state'] == 'low' ? 0 : ($r['fcDays'] ?? '')) . $fc . '</td>'
+                . $tdS($worst ? min($worst) : '') . ($radio ?: $muted . '–</span>') . '</td>'
                 . $td . ($r['last'] !== null && time() - $r['last'] < self::BUTTON_LOCK
                     ? '<span style="opacity:.6;font-size:.9em;white-space:nowrap" title="Rückgängig: in der Historie löschen">✓ ' . date('d.m. H:i', $r['last']) . ' eingetragen</span> '
                     : '<a href="' . $hook . 'a=changed&serial=' . urlencode($r['serial']) . '" onclick="return mzb(this,\'Gewechselt\')" style="' . self::CSS_BTN . '">Gewechselt</a> ')
@@ -1187,9 +1204,9 @@ class Batteriemonitor extends IPSModule
                 . '</tr>';
         }
         if ($html == '') {
-            $html = '<tr><td colspan="13" style="' . self::CSS_TD . ';opacity:.6">Keine batteriebetriebenen Homematic-Geräte gefunden</td></tr>';
+            $html = '<tr><td colspan="14" style="' . self::CSS_TD . ';opacity:.6">Keine batteriebetriebenen Homematic-Geräte gefunden</td></tr>';
         }
-        $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>LOWBAT ab</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th></th></tr>';
+        $th = '<tr style="text-align:left;opacity:.7"><th>Zustand</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Batterie</th><th>Spannung</th><th>LOWBAT ab</th><th>Trend</th><th>Letzter Wechsel</th><th>Gehalten</th><th>Restlaufzeit</th><th title="↓ Gerät hört CCU, ↑ CCU hört Gerät">Empfang</th><th></th></tr>';
         return $this->Script() . $this->PopupScript($byDevice, $names)
             . '<div id="mzbListView' . $this->InstanceID . '">' . $sum . '<table class="mzsort" data-key="bat' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $html . '</table></div>'
             . Meldezentrale_SortScript();

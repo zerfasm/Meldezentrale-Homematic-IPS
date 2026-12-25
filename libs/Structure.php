@@ -49,6 +49,14 @@ if (!function_exists('Meldezentrale_SortScript')) {
     }
 }
 
+/** Ampelfarbe fuer einen Empfangswert in dBm */
+if (!function_exists('Meldezentrale_RssiColor')) {
+    function Meldezentrale_RssiColor(int $v, int $medium, int $bad): string
+    {
+        return $v < $bad ? '#e53935' : ($v < $medium ? '#f2b705' : '#34a853');
+    }
+}
+
 /** HTML-Variable im Ordner anlegen bzw. finden */
 if (!function_exists('Meldezentrale_ListVariable')) {
     function Meldezentrale_ListVariable(int $cat, string $ident, string $name, int $pos): int

@@ -150,7 +150,9 @@ MZY_Ignore($id, 12345);  MZY_Unignore($id, 12345);
 
 Eigene Instanz **Funkqualitaet** (Präfix `MZR_`), Liste `Funkqualität Homematic` im Ordner Servicemeldungen.
 
-- Empfang je Gerät in beide Richtungen: *Empfang Gerät* (RSSI_DEVICE, wie gut das Gerät die CCU hört) und *Empfang CCU* (RSSI_PEER). Gelesen über ReGa (Port 8181), sonst aus den RSSI-Variablen der Homematic-Instanzen.
+- Empfang je Gerät in beide Richtungen: *Empfang Gerät ↓* (RSSI_DEVICE, wie gut das Gerät die CCU hört) und *Empfang CCU ↑* (RSSI_PEER, wie gut die CCU das Gerät hört). Die Pfeile sind dieselben wie in der Geräteliste der CCU. Näher an 0 ist besser.
+- Quelle (ab 1.25): BidCos-Geräte live per XML-RPC `rssiInfo` (Port 2001), wie in der CCU-Oberfläche. HmIP-Geräte über ReGa (Port 8181). Sind beide nicht lesbar, gelten die RSSI-Variablen in Symcon. *Wert vom* ist bei `rssiInfo` der Zeitpunkt des Abrufs, sonst der Zeitpunkt der letzten Übertragung an die CCU (blass, wenn älter als ein Tag).
+- Abruf alle 15 Minuten (einstellbar, mindestens 5), sofort mit *Jetzt aktualisieren*. Die Batterieliste zeigt dieselben Werte in der Spalte *Empfang*.
 - Ampel: gut, mäßig (schlechter als −80 dBm), schlecht (schlechter als −90 dBm). Grenzen einstellbar. BidCos-Geräte liefern nicht immer beide Werte (dann „–“).
 - Duty Cycle der CCU (BidCos per XML-RPC, HmIP per DUTY_CYCLE_LEVEL) und der LAN-Gateways.
 - Schalter (Konfiguration und Visu „Anzeige: …“): Geräte ohne Empfangswert („kein Wert“) und Geräte ohne Symcon-Objekt (ohne ID, z. B. virtuelle Kanäle INT…, HMIP-RCV-50) ein- oder ausblenden. Standard: ausgeblendet. Zähler und Tagesbericht zählen dieselben Geräte wie die Liste.
@@ -201,6 +203,12 @@ MZC_Rescan($id);                // neue Geräte einlesen
 - Servicemeldungen, die die CCU löscht, werden automatisch als „Behoben“ abgeschlossen.
 
 ## Änderungen
+
+### 1.25
+
+- Funkqualität: Empfangswerte von BidCos-Geräten waren veraltet. Die CCU überträgt geänderte RSSI-Werte nicht in ihre gespeicherten Datenpunkte. Das Modul liest sie jetzt direkt (`rssiInfo`), wie die Geräteliste der CCU.
+- Funkqualität: Pfeile ↓ (Gerät hört CCU) und ↑ (CCU hört Gerät) wie in der CCU. Die Spalte *Letzte Meldung* heißt jetzt *Wert vom*, sie zeigte nur das Alter des RSSI-Datenpunkts.
+- Batterieliste: neue Spalte *Empfang* mit beiden Werten (braucht die Instanz Funkqualität).
 
 ### 1.24
 

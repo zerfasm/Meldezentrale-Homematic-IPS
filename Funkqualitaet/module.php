@@ -8,7 +8,9 @@ require_once __DIR__ . '/../libs/Structure.php';
  * Funkqualitaet Homematic
  *
  *  - Empfangsstaerke je Geraet (RSSI_DEVICE = Geraet hoert CCU, RSSI_PEER = CCU hoert Geraet)
- *    ueber ReGa (Port 8181), sonst aus den Symcon-Variablen der Homematic-Instanzen
+ *    BidCos: live per XML-RPC rssiInfo (wie die Geraeteliste der CCU). Der BidCos-Dienst der CCU (rfd) meldet
+ *    geaenderte RSSI-Werte nicht weiter, die Datenpunkte in ReGa und die Symcon-Variablen veralten daher.
+ *    HmIP und Fallback: Datenpunkte ueber ReGa (Port 8181), sonst Symcon-Variablen der Homematic-Instanzen
  *  - Duty Cycle der CCU (BidCos per XML-RPC listBidcosInterfaces, HmIP per DUTY_CYCLE_LEVEL)
  *  - Liste "Funkqualität Homematic" im Ordner Servicemeldungen
  */
@@ -17,6 +19,7 @@ class Funkqualitaet extends IPSModule
     private const HM_SOCKET = '{A151ECE9-D733-4FB9-AA15-7F7DD10C58AF}';
     private const HM_DEVICE = '{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}';
     private const CCU_LOG = '{820A68C6-07FF-4671-9421-2FD3B8B427F0}';
+    private const BATTERY_MONITOR = '{275B0407-7363-43DE-81D0-46F7DB84F3DC}';
     private const QUALITY = [
         'bad'     => ['schlecht', '#e53935', 0],
         'medium'  => ['mäßig', '#f2b705', 1],
@@ -125,6 +128,7 @@ class Funkqualitaet extends IPSModule
         if ($devices === null) {
             $devices = $this->ReadSymconVariables();
         }
+        $devices = $this->ApplyLiveRssi($devices);
         $duty = $this->ReadDutyCycle($devices);
         foreach ($devices as $sn => &$d) {
             $d['quality'] = $this->Quality($d['dev'], $d['peer']);
@@ -143,6 +147,24 @@ class Funkqualitaet extends IPSModule
         $this->SetValue('DutyCycleMax', $max);
         $this->WriteSummary($data);
         $this->Render($data);
+        // Batterieliste zeigt dieselben Empfangswerte: bei Aenderung gleich neu zeichnen
+        if ($this->RssiValues($old['devices'] ?? []) != $this->RssiValues($devices)) {
+            foreach (IPS_GetInstanceListByModuleID(self::BATTERY_MONITOR) as $id) {
+                @IPS_RequestAction($id, 'WriteState', 0);
+            }
+        }
+    }
+
+    /** Seriennummer => [Geraet hoert CCU, CCU hoert Geraet], nur Geraete mit mindestens einem Wert */
+    private function RssiValues(array $devices): array
+    {
+        $out = [];
+        foreach ($devices as $sn => $d) {
+            if ($d['dev'] !== null || $d['peer'] !== null) {
+                $out[$sn] = [$d['dev'], $d['peer']];
+            }
+        }
+        return $out;
     }
 
     /** Stand fuer den Tagesbericht neu ablegen, ohne neue Abfrage */
@@ -171,7 +193,8 @@ class Funkqualitaet extends IPSModule
         }
         $this->SetValue('CountBad', $cnt['bad']);
         $this->SetValue('CountMedium', $cnt['medium']);
-        Meldezentrale_WriteSummary($this->InstanceID, 'radio', ['bad' => $bad, 'duty' => $duty, 'dutyHigh' => $dutyHigh, 'counts' => $cnt]);
+        Meldezentrale_WriteSummary($this->InstanceID, 'radio', ['bad' => $bad, 'duty' => $duty, 'dutyHigh' => $dutyHigh, 'counts' => $cnt,
+            'rssi' => $this->RssiValues($data['devices'] ?? []), 'limits' => [$this->ReadPropertyInteger('LimitMedium'), $this->ReadPropertyInteger('LimitBad')]]);
     }
 
     /** Geraete, die laut den Schaltern in Liste und Zaehlern erscheinen */
@@ -215,11 +238,11 @@ class Funkqualitaet extends IPSModule
     private function ReadRega(): ?array
     {
         $script = 'string id; foreach(id, dom.GetObject(ID_DEVICES).EnumUsedIDs()) { var d = dom.GetObject(id); var i = dom.GetObject(d.Interface()); if (i) {'
-            . ' string p = i.Name() # "." # d.Address() # ":0."; string a = ""; string b = ""; string c = ""; string t = "0";'
+            . ' string p = i.Name() # "." # d.Address() # ":0."; string a = ""; string b = ""; string c = ""; string t = "0"; string u = "0";'
             . ' var x = dom.GetObject(p # "RSSI_DEVICE"); if (x) { a = x.Value(); t = x.Timestamp().ToInteger(); }'
-            . ' var y = dom.GetObject(p # "RSSI_PEER"); if (y) { b = y.Value(); }'
+            . ' var y = dom.GetObject(p # "RSSI_PEER"); if (y) { b = y.Value(); u = y.Timestamp().ToInteger(); }'
             . ' var z = dom.GetObject(p # "DUTY_CYCLE_LEVEL"); if (z) { c = z.Value(); }'
-            . ' WriteLine(d.Address() # "\t" # d.HssType() # "\t" # i.Name() # "\t" # a # "\t" # b # "\t" # c # "\t" # t # "\t" # d.Name()); } }';
+            . ' WriteLine(d.Address() # "\t" # d.HssType() # "\t" # i.Name() # "\t" # a # "\t" # b # "\t" # c # "\t" # t # "\t" # d.Name() # "\t" # u); } }';
         $out = null;
         foreach (array_keys($this->Hosts()) as $host) {
             $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/plain', 'content' => $script, 'timeout' => 15]]);
@@ -241,12 +264,84 @@ class Funkqualitaet extends IPSModule
                     'dev'   => $this->Rssi($p[3]),
                     'peer'  => $this->Rssi($p[4]),
                     'dutyLevel' => $p[5] !== '' ? (float) $p[5] : null,
-                    'ts'    => (int) $p[6],
+                    'ts'    => max((int) $p[6], (int) ($p[8] ?? 0)),
                     'name'  => $p[7] ?? ''
                 ];
             }
         }
         return $out;
+    }
+
+    /** XML-RPC-Aufruf ohne Parameter am BidCos-Dienst der CCU (Port 2001); null = nicht lesbar */
+    private function RpcBidcos(string $host, int $sid, string $method): ?string
+    {
+        $header = 'Content-Type: text/xml';
+        $user = (string) @IPS_GetProperty($sid, 'Username');
+        if ($user != '') {
+            $header .= "\r\nAuthorization: Basic " . base64_encode($user . ':' . (string) @IPS_GetProperty($sid, 'Password'));
+        }
+        $body = '<?xml version="1.0"?><methodCall><methodName>' . $method . '</methodName><params></params></methodCall>';
+        $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => $header, 'content' => $body, 'timeout' => 10]]);
+        $res = @file_get_contents('http://' . $host . ':2001/', false, $ctx);
+        if ($res === false || strpos($res, 'faultCode') !== false) {
+            $this->SendDebug('XML-RPC', $method . ' auf ' . $host . ':2001 nicht lesbar', 0);
+            return null;
+        }
+        return $res;
+    }
+
+    /**
+     * BidCos-Geraete: aktuelle Werte aus rssiInfo uebernehmen, dieselbe Quelle wie die Geraeteliste der CCU.
+     * Aufbau: Geraet => Partner => [Geraet hoert Partner, Partner hoert Geraet], 65536 = unbekannt.
+     * Partner koennen auch direkt verknuepfte Geraete sein, es zaehlen nur Funkmodul und Gateways.
+     */
+    private function ApplyLiveRssi(array $devices): array
+    {
+        foreach ($this->Hosts() as $host => $sid) {
+            $res = $this->RpcBidcos((string) $host, $sid, 'rssiInfo');
+            $xml = $res !== null && function_exists('simplexml_load_string') ? @simplexml_load_string($res) : false;
+            if ($xml === false) {
+                continue;
+            }
+            $info = [];
+            foreach ($xml->xpath('/methodResponse/params/param/value/struct/member') ?: [] as $m) {
+                foreach ($m->xpath('value/struct/member') ?: [] as $p) {
+                    $v = $p->xpath('value/array/data/value') ?: [];
+                    if (count($v) >= 2) {
+                        $info[trim((string) $m->name)][trim((string) $p->name)] = [$this->RpcInt($v[0]), $this->RpcInt($v[1])];
+                    }
+                }
+            }
+            foreach ($devices as $sn => &$d) {
+                $best = null;
+                foreach ($info[$sn] ?? [] as $partner => [$dev, $peer]) {
+                    if (isset($devices[$partner]) && !$this->IsGateway($devices[$partner]['type'])) {
+                        continue;
+                    }
+                    $x = [$this->Rssi($dev), $this->Rssi($peer)];
+                    // mehrere Funkmodule/Gateways: das mit dem besten Empfang
+                    if ($x != [null, null] && ($best === null || max($x[0] ?? -999, $x[1] ?? -999) > max($best[0] ?? -999, $best[1] ?? -999))) {
+                        $best = $x;
+                    }
+                }
+                if ($best !== null) {
+                    [$d['dev'], $d['peer']] = $best;
+                    $d['live'] = true;
+                }
+            }
+            unset($d);
+        }
+        return $devices;
+    }
+
+    private function RpcInt(SimpleXMLElement $v): string
+    {
+        return trim(count($v->children()) > 0 ? (string) $v->children()[0] : (string) $v);
+    }
+
+    private function IsGateway(string $type): bool
+    {
+        return (bool) preg_match('/^(HM-LGW|HM-CFG|HM-MOD-RPI|HMLGW|CCU|RPI-RF)/i', $type);
     }
 
     /** Fallback: RSSI-Variablen der Homematic-Instanzen in Symcon */
@@ -275,11 +370,9 @@ class Funkqualitaet extends IPSModule
     private function ReadDutyCycle(array $devices): array
     {
         $out = [];
-        foreach (array_keys($this->Hosts()) as $host) {
-            $body = '<?xml version="1.0"?><methodCall><methodName>listBidcosInterfaces</methodName><params></params></methodCall>';
-            $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => 'Content-Type: text/xml', 'content' => $body, 'timeout' => 10]]);
-            $res = @file_get_contents('http://' . $host . ':2001/', false, $ctx);
-            if ($res === false) {
+        foreach ($this->Hosts() as $host => $sid) {
+            $res = $this->RpcBidcos((string) $host, $sid, 'listBidcosInterfaces');
+            if ($res === null) {
                 continue;
             }
             preg_match_all('#<struct>(.*?)</struct>#s', $res, $structs);
@@ -385,13 +478,13 @@ class Funkqualitaet extends IPSModule
         $css = 'padding:4px 6px;border-bottom:1px solid rgba(128,128,128,.25);vertical-align:middle';
         $tag = 'font-size:.8em;padding:0 6px;border-radius:8px;border:1px solid rgba(128,128,128,.6);margin-left:4px;opacity:.85';
         $td = '<td style="' . $css . '">';
-        $bar = function (?int $v) {
+        $bar = function (?int $v, string $arrow) {
             if ($v === null) {
-                return '<span style="opacity:.55">–</span>';
+                return '<span style="opacity:.55">– ' . $arrow . '</span>';
             }
-            $c = $v < $this->ReadPropertyInteger('LimitBad') ? '#e53935' : ($v < $this->ReadPropertyInteger('LimitMedium') ? '#f2b705' : '#34a853');
+            $c = Meldezentrale_RssiColor($v, $this->ReadPropertyInteger('LimitMedium'), $this->ReadPropertyInteger('LimitBad'));
             $pct = max(5, min(100, (int) round(($v + 100) * 2)));
-            return '<span style="white-space:nowrap">' . $v . ' dBm <span style="display:inline-block;width:50px;height:7px;border-radius:4px;background:rgba(128,128,128,.25);margin-left:4px;vertical-align:middle;overflow:hidden"><i style="display:block;height:100%;width:' . $pct . '%;background:' . $c . '"></i></span></span>';
+            return '<span style="white-space:nowrap">' . $v . ' dBm ' . $arrow . ' <span style="display:inline-block;width:50px;height:7px;border-radius:4px;background:rgba(128,128,128,.25);margin-left:4px;vertical-align:middle;overflow:hidden"><i style="display:block;height:100%;width:' . $pct . '%;background:' . $c . '"></i></span></span>';
         };
         $all = $data['devices'] ?? [];
         $data['devices'] = $this->Visible($all);
@@ -436,15 +529,17 @@ class Funkqualitaet extends IPSModule
                 . $td . ($map[$sn]['id'] ?? '') . '</td>'
                 . '<td style="' . $css . ';font-family:monospace">' . htmlspecialchars($sn) . '</td>'
                 . $td . htmlspecialchars($d['type'] ?: '?') . '<span style="' . $tag . '">' . $d['proto'] . '</span></td>'
-                . '<td style="' . $css . '" data-s="' . ($d['dev'] ?? '') . '">' . $bar($d['dev']) . '</td>'
-                . '<td style="' . $css . '" data-s="' . ($d['peer'] ?? '') . '">' . $bar($d['peer']) . '</td>'
-                . '<td style="' . $css . '" data-s="' . (int) $d['ts'] . '">' . ($d['ts'] > 0 ? date('d.m.Y H:i', $d['ts']) : '') . '</td>'
+                . '<td style="' . $css . '" data-s="' . ($d['dev'] ?? '') . '">' . $bar($d['dev'], '↓') . '</td>'
+                . '<td style="' . $css . '" data-s="' . ($d['peer'] ?? '') . '">' . $bar($d['peer'], '↑') . '</td>'
+                . (!empty($d['live'])
+                    ? '<td style="' . $css . '" data-s="' . (int) $data['checked'] . '" title="Direkt von der CCU gelesen, wie in der Geräteliste der CCU">' . date('d.m.Y H:i', $data['checked']) . '</td>'
+                    : '<td style="' . $css . ($d['ts'] < $data['checked'] - 86400 ? ';opacity:.55' : '') . '" data-s="' . (int) $d['ts'] . '" title="Gespeicherter Wert der CCU, Zeitpunkt der letzten Übertragung">' . ($d['ts'] > 0 ? date('d.m.Y H:i', $d['ts']) : '') . '</td>')
                 . '</tr>';
         }
         if ($rows == '') {
             $rows = '<tr><td colspan="8" style="' . $css . ';opacity:.6">Keine Geräte ' . (count($all) > 0 ? 'zum Anzeigen (' . count($all) . ' ausgeblendet über „Anzeige: …“)' : 'mit Empfangswerten gefunden (ReGa Port 8181 erreichbar?)') . '</td></tr>';
         }
-        $th = '<tr style="text-align:left;opacity:.7"><th>Qualität</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th>Empfang Gerät</th><th>Empfang CCU</th><th>Letzte Meldung</th></tr>';
+        $th = '<tr style="text-align:left;opacity:.7"><th>Qualität</th><th>Gerät</th><th>ID</th><th>Seriennr.</th><th>Typ</th><th title="So gut hört das Gerät die CCU">Empfang Gerät ↓</th><th title="So gut hört die CCU das Gerät">Empfang CCU ↑</th><th>Wert vom</th></tr>';
         return $out . '<table class="mzsort" data-key="rssi' . $this->InstanceID . '" style="width:100%;border-collapse:collapse;font-size:.9em">' . $th . $rows . '</table>' . Meldezentrale_SortScript();
     }
 
