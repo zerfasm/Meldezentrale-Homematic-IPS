@@ -195,7 +195,7 @@ class Funkqualitaet extends IPSModule
         $this->SetValue('CountBad', $cnt['bad']);
         $this->SetValue('CountMedium', $cnt['medium']);
         Meldezentrale_WriteSummary($this->InstanceID, 'radio', ['bad' => $bad, 'duty' => $duty, 'dutyHigh' => $dutyHigh, 'counts' => $cnt,
-            'rssi' => $this->RssiValues($data['devices'] ?? [])]);
+            'rssi' => $this->RssiValues($data['devices'] ?? []), 'limits' => [$this->ReadPropertyInteger('LimitMedium'), $this->ReadPropertyInteger('LimitPoor')]]);
     }
 
     /** Geraete, die laut den Schaltern in Liste und Zaehlern erscheinen */
@@ -483,9 +483,9 @@ class Funkqualitaet extends IPSModule
             if ($v === null) {
                 return '<span style="opacity:.55">– ' . $arrow . '</span>';
             }
-            $c = Meldezentrale_RssiColor($v);
+            $c = Meldezentrale_RssiColor($v, $this->ReadPropertyInteger('LimitMedium'), $this->ReadPropertyInteger('LimitPoor'));
             $pct = max(5, min(100, (int) round(($v + 100) * 2)));
-            return '<span style="white-space:nowrap">' . $v . ' dBm <span style="background:' . $c . ';color:#000;padding:0 2px">' . $arrow . '</span> <span style="display:inline-block;width:50px;height:7px;border-radius:4px;background:rgba(128,128,128,.25);margin-left:4px;vertical-align:middle;overflow:hidden"><i style="display:block;height:100%;width:' . $pct . '%;background:' . $c . '"></i></span></span>';
+            return '<span style="white-space:nowrap">' . $v . ' dBm ' . $arrow . ' <span style="display:inline-block;width:50px;height:7px;border-radius:4px;background:rgba(128,128,128,.25);margin-left:4px;vertical-align:middle;overflow:hidden"><i style="display:block;height:100%;width:' . $pct . '%;background:' . $c . '"></i></span></span>';
         };
         $all = $data['devices'] ?? [];
         $data['devices'] = $this->Visible($all);
