@@ -81,7 +81,7 @@ Standardmäßig legt jede Instanz beim Übernehmen den Ordner `Servicemeldungen`
 
 `Aktive Störungen`, `Aktive Fehler`, `Batterie-Servicemeldungen (LOWBAT)`, `Nicht erreichbar`, `Unquittierte Meldungen` (Zähler), darunter `Meldungen` mit den Buttons *Alle quittieren* und *Protokoll löschen* und im Ordner Servicemeldungen die `Meldungsliste`: alle Meldungen als Tabelle, neueste zuerst, mit Datum, Uhrzeit, Objekt-ID und den Buttons *OK* und *Löschen* je Zeile. Die Buttons der Liste laufen über einen WebHook (`/hook/meldezentrale<InstanzID>`), den die Instanz selbst anlegt.
 
-**Sicherheit der Buttons:** Jede Instanz (Meldeprotokolle, Batteriemonitor, Systemprüfung) hat einen zufälligen geheimen Schlüssel. Er steckt in jedem Button-Link der Listen. Der WebHook führt eine Aktion nur mit dem richtigen Schlüssel aus, sonst antwortet er mit 403. Wer nur die Hook-Adresse kennt (im LAN oder über Symcon Connect), kann also nichts auslösen. Erlaubt sind nur die Aktionen der Buttons, IDs und Seriennummern werden streng geprüft, und der Hook gibt keine Daten heraus, nur „OK“. „Jetzt prüfen“ (Firmware, Updates) läuft höchstens einmal pro Minute. Neuen Schlüssel erzeugen, falls ein Link weitergegeben wurde: `MZC_NewHookToken($id)` (bzw. `MZS_`, `MZB_`, `MZY_`). Die Listen werden dann neu gezeichnet, alte Links funktionieren nicht mehr.
+**Sicherheit der Buttons:** Jede Instanz (Meldeprotokolle, Batteriemonitor, Systemprüfung, Funkqualität) hat einen zufälligen geheimen Schlüssel. Er steckt in jedem Button-Link der Listen. Der WebHook führt eine Aktion nur mit dem richtigen Schlüssel aus, sonst antwortet er mit 403. Wer nur die Hook-Adresse kennt (im LAN oder über Symcon Connect), kann also nichts auslösen. Erlaubt sind nur die Aktionen der Buttons, IDs und Seriennummern werden streng geprüft, und der Hook gibt keine Daten heraus, nur „OK“. Einzige Ausnahme ist der CSV-Export des Standortvergleichs, auch er nur mit Schlüssel. „Jetzt prüfen“ (Firmware, Updates) läuft höchstens einmal pro Minute. Neuen Schlüssel erzeugen, falls ein Link weitergegeben wurde: `MZC_NewHookToken($id)` (bzw. `MZS_`, `MZB_`, `MZY_`, `MZR_`). Die Listen werden dann neu gezeichnet, alte Links funktionieren nicht mehr.
 
 ## Batteriemonitor
 
@@ -158,7 +158,7 @@ Eigene Instanz **Funkqualitaet** (Präfix `MZR_`), Liste `Funkqualität Homemati
 - Duty Cycle der CCU (BidCos per XML-RPC, HmIP per DUTY_CYCLE_LEVEL) und der LAN-Gateways.
 - Schalter (Konfiguration und Visu „Anzeige: …“): Geräte ohne Empfangswert („kein Wert“) und Geräte ohne Symcon-Objekt (ohne ID, z. B. virtuelle Kanäle INT…, HMIP-RCV-50) ein- oder ausblenden. Standard: ausgeblendet. Zähler und Tagesbericht zählen dieselben Geräte wie die Liste.
 - Ist ein Gerät mehrere Prüfungen hintereinander schlecht, kommt ein Hinweis ins Meldeprotokoll CCU (abschaltbar).
-- `MZR_Update($id)`, `MZR_GetQuality($id)`, `MZR_StartAirtime($id)`, `MZR_StopAirtime($id)`.
+- `MZR_Update($id)`, `MZR_GetQuality($id)`, `MZR_StartAirtime($id)`, `MZR_StopAirtime($id)`, `MZR_SaveSite($id, 'A')`, `MZR_ExportCompare($id)`.
 
 ### Sendezeit je Gerät (ab 1.29)
 
@@ -168,6 +168,16 @@ Die CCU nennt den Duty Cycle nur je Funkmodul oder Gateway, nicht je Gerät. Der
 - Die Liste *Sendezeit je Gerät (Duty Cycle)* zeigt je Gerät die Befehle des Funkzugangs, wie viele davon einen Weckruf (Burst) brauchten, wie viele ohne Antwort blieben und wie viele Telegramme quittiert wurden.
 - Die Sendezeit ist eine Schätzung: Befehl 20 ms, Weckruf zusätzlich 360 ms, ohne Antwort dreifach, Quittung 17 ms (mit AES 37 ms). Zum Vergleich steht der echte Duty Cycle der CCU darüber.
 - Nur BidCos. HmIP-Geräte laufen über einen anderen Dienst der CCU.
+
+### Standortvergleich (ab 1.30)
+
+Die Liste *Standortvergleich Empfang* vergleicht zwei Standorte, zum Beispiel eines LAN-Gateways oder der CCU.
+
+- *Standort A speichern*, umstellen, warten, *Standort B speichern*. Beim Speichern wird der Empfang neu gelesen. Nach dem Umstellen liefert die CCU den alten Wert, bis das Gerät wieder sendet, deshalb am besten einen Tag warten.
+- Oben steht der bessere Standort, darunter die Zahlen je Standort und je Funkzugang, dann alle Geräte mit Differenz. Zuerst zählt, wo weniger Geräte im roten Bereich sind, bei Gleichstand der Durchschnitt (unter 1 dB: gleich gut).
+- Je Gerät zählt die schwächere Richtung. Verglichen werden nur Richtungen, die an beiden Standorten einen Wert haben. Unter 3 dB gilt als gleich.
+- HmIP-Geräte ohne neuen Wert seit dem ersten Speichern werden nicht verglichen. BidCos-Werte haben keinen Zeitstempel, dort steht nur ein Hinweis, wenn alle Werte exakt gleich sind.
+- *Vergleich als CSV exportieren* lädt die Tabelle für Excel herunter (Semikolon, UTF-8 mit BOM). Der Knopf in der Instanz legt dieselbe Datei auf dem Symcon-Server im Ordner `Meldezentrale` ab.
 
 ## Tagesbericht
 
@@ -213,6 +223,10 @@ MZC_Rescan($id);                // neue Geräte einlesen
 - Servicemeldungen, die die CCU löscht, werden automatisch als „Behoben“ abgeschlossen.
 
 ## Änderungen
+
+### 1.30
+
+- Funkqualität: neue Liste *Standortvergleich Empfang*. Sie speichert den Empfang aller Geräte an Standort A und B, zeigt den besseren Standort und exportiert den Vergleich als CSV für Excel.
 
 ### 1.29
 

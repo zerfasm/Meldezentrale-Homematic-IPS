@@ -8,7 +8,8 @@ declare(strict_types=1);
  * Jede Instanz hat einen zufaelligen geheimen Schluessel (Attribut HookToken). Er steckt in jedem Button-Link
  * der Listen (Parameter k). Der WebHook fuehrt eine Aktion nur aus, wenn der Schluessel stimmt; sonst 403.
  * Wer die Listen sehen darf (Visualisierung), darf also auch die Buttons benutzen; wer nur die Hook-Adresse kennt
- * (LAN, Symcon Connect), kann nichts ausloesen. Der Hook gibt nie Daten heraus, nur "OK" oder einen Statuscode.
+ * (LAN, Symcon Connect), kann nichts ausloesen. Die Hooks antworten nur mit "OK" oder einem
+ * Statuscode. Einzige Ausnahme: der CSV-Export des Standortvergleichs (Funkqualitaet), ebenfalls nur mit Schluessel.
  */
 trait MeldezentraleHookSecurity
 {

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../libs/Structure.php';
 require_once __DIR__ . '/../libs/Airtime.php';
+require_once __DIR__ . '/../libs/HookSecurity.php';
+require_once __DIR__ . '/../libs/SiteCompare.php';
 
 /**
  * Funkqualitaet Homematic
@@ -14,16 +16,20 @@ require_once __DIR__ . '/../libs/Airtime.php';
  *    HmIP und Fallback: Datenpunkte ueber ReGa (Port 8181), sonst Symcon-Variablen der Homematic-Instanzen
  *  - Funkzugang der BidCos-Geraete (Standard = Funkmodul der CCU, oder LAN-Gateway): INTERFACE/ROAMING aus listDevices
  *  - Duty Cycle der CCU (BidCos per XML-RPC listBidcosInterfaces, HmIP per DUTY_CYCLE_LEVEL)
+ *  - Standortvergleich A/B mit CSV-Export (libs/SiteCompare.php)
  *  - Liste "Funkqualität Homematic" im Ordner Servicemeldungen
  */
 class Funkqualitaet extends IPSModule
 {
     use MeldezentraleAirtime;
+    use MeldezentraleHookSecurity;
+    use MeldezentraleSiteCompare;
 
     private const HM_SOCKET = '{A151ECE9-D733-4FB9-AA15-7F7DD10C58AF}';
     private const HM_DEVICE = '{EE4A81C6-5C90-4DB7-AD2F-F6BBD521412E}';
     private const CCU_LOG = '{820A68C6-07FF-4671-9421-2FD3B8B427F0}';
     private const BATTERY_MONITOR = '{275B0407-7363-43DE-81D0-46F7DB84F3DC}';
+    private const WEBHOOK = '{015A6EB8-D6E5-4B93-B496-0D3F77AE9FE1}';
     private const QUALITY = [
         'bad'     => ['schlecht', '#e53935', 0],
         'medium'  => ['mäßig', '#f2b705', 1],
@@ -48,6 +54,8 @@ class Funkqualitaet extends IPSModule
         $this->RegisterAttributeInteger('ListVariableID', 0);
         $this->RegisterTimer('Update', 0, 'MZR_Update($_IPS[\'TARGET\']);');
         $this->AirtimeCreate();
+        $this->CompareCreate();
+        $this->RegisterHookToken();
     }
 
     public function ApplyChanges()
@@ -123,7 +131,10 @@ class Funkqualitaet extends IPSModule
             'actions' => [
                 ['type' => 'Button', 'caption' => 'Jetzt aktualisieren', 'onClick' => 'MZR_Update($id);'],
                 ['type' => 'Button', 'caption' => 'Sendezeit messen: Start', 'onClick' => 'echo MZR_StartAirtime($id);'],
-                ['type' => 'Button', 'caption' => 'Sendezeit messen: Stopp', 'onClick' => 'MZR_StopAirtime($id);']
+                ['type' => 'Button', 'caption' => 'Sendezeit messen: Stopp', 'onClick' => 'MZR_StopAirtime($id);'],
+                ['type' => 'Button', 'caption' => 'Standort A speichern', 'onClick' => 'echo MZR_SaveSite($id, "A");'],
+                ['type' => 'Button', 'caption' => 'Standort B speichern', 'onClick' => 'echo MZR_SaveSite($id, "B");'],
+                ['type' => 'Button', 'caption' => 'Standortvergleich als CSV-Datei auf dem Symcon-Server speichern', 'onClick' => 'echo MZR_ExportCompare($id);']
             ],
             'status'  => []
         ]);
@@ -135,6 +146,8 @@ class Funkqualitaet extends IPSModule
         $this->SetTimerInterval('Update', max(5, $this->ReadPropertyInteger('Interval')) * 60 * 1000);
         $this->Update();
         $this->AirtimeResume();
+        $this->RegisterWebHook();
+        $this->RenderCompare();
         $this->SetStatus(102);
     }
 
@@ -154,6 +167,28 @@ class Funkqualitaet extends IPSModule
     public function PollAirtime()
     {
         $this->AirtimePoll(false);
+    }
+
+    /** Standortvergleich: aktuelle Empfangswerte als Standort "A" oder "B" speichern, Rueckgabe: Text fuer den Benutzer */
+    public function SaveSite(string $Site)
+    {
+        $site = strtoupper(trim($Site));
+        return $site == 'A' || $site == 'B' ? $this->CompareSave($site) : 'Unbekannter Standort, möglich sind A und B.';
+    }
+
+    /** Standortvergleich als CSV auf dem Symcon-Server ablegen, Rueckgabe: Text mit dem Pfad */
+    public function ExportCompare()
+    {
+        $s = $this->CompareState();
+        if (!isset($s['A']) && !isset($s['B'])) {
+            return 'Noch kein Standort gespeichert.';
+        }
+        $dir = IPS_GetKernelDir() . 'Meldezentrale';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+        $path = $dir . DIRECTORY_SEPARATOR . 'Standortvergleich_' . date('Y-m-d_H-i') . '.csv';
+        return @file_put_contents($path, $this->CompareCsv()) === false ? 'Datei konnte nicht geschrieben werden: ' . $path : 'Gespeichert: ' . $path;
     }
 
     /** Empfang und Duty Cycle neu einlesen */
@@ -257,6 +292,7 @@ class Funkqualitaet extends IPSModule
     public function WriteState()
     {
         $this->WriteSummary(json_decode($this->ReadAttributeString('Data'), true) ?: []);
+        $this->RenderCompare();
     }
 
     private function WriteSummary(array $data): void
@@ -822,6 +858,7 @@ class Funkqualitaet extends IPSModule
     {
         if (!$this->ReadPropertyBoolean('UseServiceCategory')) {
             $this->RegisterVariableString('AirtimeList', 'Sendezeit je Gerät', '~HTMLBox', 31);
+            $this->RegisterVariableString('CompareList', 'Standortvergleich Empfang', '~HTMLBox', 32);
             return;
         }
         $cat = Meldezentrale_FindServiceCategory($this->ReadPropertyInteger('ServiceCategoryID'));
@@ -836,5 +873,60 @@ class Funkqualitaet extends IPSModule
         $this->WriteAttributeInteger('AirtimeVariableID', $vid);
         $this->RegisterReference($vid);
         $this->UnregisterVariable('AirtimeList');
+        $vid = Meldezentrale_ListVariable($cat, 'Standort' . $this->InstanceID, 'Standortvergleich Empfang', 110);
+        $this->WriteAttributeInteger('CompareVariableID', $vid);
+        $this->RegisterReference($vid);
+        $this->UnregisterVariable('CompareList');
+    }
+
+    private function HookPath(): string
+    {
+        return '/hook/funkqualitaet' . $this->InstanceID;
+    }
+
+    private function RegisterWebHook(): void
+    {
+        $ids = IPS_GetInstanceListByModuleID(self::WEBHOOK);
+        if (count($ids) == 0) {
+            return;
+        }
+        $hooks = json_decode(IPS_GetProperty($ids[0], 'Hooks'), true) ?: [];
+        foreach ($hooks as $h) {
+            if ($h['Hook'] == $this->HookPath() && $h['TargetID'] == $this->InstanceID) {
+                return;
+            }
+        }
+        $hooks = array_values(array_filter($hooks, function ($h) {
+            return $h['Hook'] != $this->HookPath();
+        }));
+        $hooks[] = ['Hook' => $this->HookPath(), 'TargetID' => $this->InstanceID];
+        IPS_SetProperty($ids[0], 'Hooks', json_encode($hooks));
+        IPS_ApplyChanges($ids[0]);
+    }
+
+    protected function ProcessHookData()
+    {
+        $action = $this->HookCheck(['savea', 'saveb', 'csv']);
+        if ($action === null) {
+            return;
+        }
+        try {
+            if ($action == 'csv') {
+                header('Content-Type: text/csv; charset=utf-8');
+                header('Content-Disposition: attachment; filename="Standortvergleich_' . date('Y-m-d_H-i') . '.csv"');
+                header('Cache-Control: no-store');
+                echo $this->CompareCsv();
+                return;
+            }
+            // Doppelklicks abfangen, jeder Aufruf fragt die CCU ab
+            if ($this->HookCooldown($action, 5)) {
+                $this->CompareSave($action == 'savea' ? 'A' : 'B');
+            }
+            echo 'OK';
+        } catch (Throwable $e) {
+            $this->LogMessage('WebHook: ' . $e->getMessage(), KL_ERROR);
+            http_response_code(500);
+            echo 'Fehler';
+        }
     }
 }
