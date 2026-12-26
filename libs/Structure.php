@@ -49,6 +49,19 @@ if (!function_exists('Meldezentrale_SortScript')) {
     }
 }
 
+/**
+ * Feste Schrift fuer alle Listen. Ohne eigene Angabe gilt, was die Visualisierung gerade vorgibt, und das kann nach einer
+ * Aktualisierung wechseln. Poppins (Schrift der Kachel-Visualisierung, Lizenz OFL) steckt daher in jeder Liste selbst.
+ */
+if (!function_exists('Meldezentrale_Font')) {
+    function Meldezentrale_Font(string $html): string
+    {
+        static $css = null;
+        $css = $css ?? (string) @file_get_contents(__DIR__ . '/font.css');
+        return '<style>' . $css . '.mzfont,.mzfont select,.mzfont button{font-family:"MZ Poppins",Poppins,"Segoe UI",Roboto,Arial,sans-serif}</style><div class="mzfont">' . $html . '</div>';
+    }
+}
+
 /** Ampelfarbe fuer einen Empfangswert in dBm */
 if (!function_exists('Meldezentrale_RssiColor')) {
     function Meldezentrale_RssiColor(int $v, int $medium, int $bad): string

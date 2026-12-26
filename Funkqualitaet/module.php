@@ -724,7 +724,7 @@ class Funkqualitaet extends IPSModule
     private function Render(array $data): void
     {
         $vid = $this->ListVariable();
-        $html = $this->Html($data);
+        $html = Meldezentrale_Font($this->Html($data));
         if ($vid > 0 && GetValue($vid) !== $html) {
             SetValueString($vid, $html);
         }

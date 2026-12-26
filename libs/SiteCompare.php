@@ -195,7 +195,7 @@ trait MeldezentraleSiteCompare
     {
         $vid = $this->ReadPropertyBoolean('UseServiceCategory') ? $this->ReadAttributeInteger('CompareVariableID') : (int) @$this->GetIDForIdent('CompareList');
         if ($vid > 0 && IPS_VariableExists($vid)) {
-            $html = $this->CompareHtml($this->CompareState());
+            $html = Meldezentrale_Font($this->CompareHtml($this->CompareState()));
             if (GetValue($vid) !== $html) {
                 SetValueString($vid, $html);
             }

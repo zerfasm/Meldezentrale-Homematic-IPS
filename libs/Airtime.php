@@ -219,7 +219,7 @@ trait MeldezentraleAirtime
     {
         $vid = $this->ReadPropertyBoolean('UseServiceCategory') ? $this->ReadAttributeInteger('AirtimeVariableID') : (int) @$this->GetIDForIdent('AirtimeList');
         if ($vid > 0 && IPS_VariableExists($vid)) {
-            $html = $this->AirtimeHtml($s);
+            $html = Meldezentrale_Font($this->AirtimeHtml($s));
             if (GetValue($vid) !== $html) {
                 SetValueString($vid, $html);
             }

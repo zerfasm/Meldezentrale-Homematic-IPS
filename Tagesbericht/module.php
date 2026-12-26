@@ -416,7 +416,7 @@ class Tagesbericht extends IPSModule
     private function WriteHtml(array $r): void
     {
         $vid = $this->ListVariable();
-        $html = $this->Html($r);
+        $html = Meldezentrale_Font($this->Html($r));
         if ($vid > 0 && GetValue($vid) !== $html) {
             SetValueString($vid, $html);
         }

@@ -198,7 +198,7 @@ trait SymconUpdates
         $k = $data['kernel'] ?? [];
         Meldezentrale_WriteSummary($this->InstanceID, 'symcon', ['update' => $k['update'] ?? null, 'channel' => $k['channel'] ?? '', 'version' => $k['version'] ?? '', 'installed' => $k['installed'] ?? '']);
         $vid = $this->UpdatesVariable();
-        $html = $this->UpdatesHtml($data);
+        $html = Meldezentrale_Font($this->UpdatesHtml($data));
         if ($vid > 0 && GetValue($vid) !== $html) {
             SetValueString($vid, $html);
         }

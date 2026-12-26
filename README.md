@@ -224,6 +224,10 @@ MZC_Rescan($id);                // neue Geräte einlesen
 
 ## Änderungen
 
+### 1.30.1
+
+- Alle Listen haben jetzt eine feste Schrift (Poppins, in jeder Liste enthalten). Bisher galt die Schrift, die die Visualisierung gerade vorgab, sie konnte nach dem Aktualisieren wechseln. Lizenz der Schrift: `libs/font-LICENSE.txt` (SIL OFL 1.1).
+
 ### 1.30
 
 - Funkqualität: neue Liste *Standortvergleich Empfang*. Sie speichert den Empfang aller Geräte an Standort A und B, zeigt den besseren Standort und exportiert den Vergleich als CSV für Excel.

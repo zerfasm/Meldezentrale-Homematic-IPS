@@ -810,7 +810,7 @@ abstract class MeldezentraleBase extends IPSModule
             'dismissed' => array_values(array_filter($store['dismissed'], 'is_array')),
             'counts'    => ['total' => $total, 'error' => $err, 'battery' => $bat, 'reach' => $reach, 'unacked' => $unacked, 'dismissed' => count($store['dismissed'])]
         ]);
-        $html = $this->BuildHtmlList($store);
+        $html = Meldezentrale_Font($this->BuildHtmlList($store));
         $listID = $this->ReadAttributeInteger('ListVariableID');
         if ($this->ReadPropertyBoolean('UseServiceCategory') && !($listID > 0 && IPS_VariableExists($listID))) {
             // Liste (oder Ordner) wurde im Objektbaum geloescht: neu anlegen

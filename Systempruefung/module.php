@@ -482,6 +482,7 @@ class Systempruefung extends IPSModule
 
     private function WriteList(string $html): void
     {
+        $html = Meldezentrale_Font($html);
         $vid = $this->ReadAttributeInteger('ListVariableID');
         if ($this->ReadPropertyBoolean('UseServiceCategory') && !($vid > 0 && IPS_VariableExists($vid)) && IPS_GetKernelRunlevel() == KR_READY) {
             // Liste (oder Ordner) wurde im Objektbaum geloescht: neu anlegen

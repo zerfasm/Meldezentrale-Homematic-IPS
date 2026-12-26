@@ -729,7 +729,7 @@ class MeldeprotokollCCU extends MeldezentraleBase
     private function RenderFirmware(array $data): void
     {
         $vid = $this->FirmwareVariable();
-        $html = $this->FirmwareHtml($data);
+        $html = Meldezentrale_Font($this->FirmwareHtml($data));
         if ($vid > 0 && GetValue($vid) !== $html) {
             SetValueString($vid, $html);
         }
